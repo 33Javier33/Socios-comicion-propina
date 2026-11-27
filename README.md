@@ -232,6 +232,11 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-11-27 — Se resalta la denominación que se está anotando (SW v209)
+- Nuevo `js/den-resalta.js`: en cualquier grilla de cantidades por billete o moneda, al poner el cursor en una cantidad (o tocar sus botones − / +), su denominación se pinta de azul y la fila se marca. Así se sabe a qué billete va el número.
+- Funciona en el desglose de anticipo (y su edición), verificar recaudación, conteo del arqueo, canje y retiro de donaciones, y en cualquier grilla nueva sin tocarla.
+- Solo actúa si la etiqueta es una denominación real y la fila está dentro de una grilla. Los estilos se ponen con `!important` en línea (ganan a los temas) y al salir se devuelve el `style` original.
+
 #### 2026-11-27 — Anticipos registrados por socios: fecha de la papeleta (SW v208)
 - propi.solicitada ahora pide la **fecha de la papeleta** al registrar un anticipo y la guarda en la nota como «Fecha papeleta: DD-MM-AAAA».
 - Al tocar **Confirmar** en el aviso, la fecha del anticipo se pone sola en la de la papeleta (`egresos_fechaPapeleta`), y el aviso del panel lo indica. Así el anticipo queda en su día real. Esa fecha no queda «pegajosa»: el siguiente anticipo vuelve a la fecha de siempre.
