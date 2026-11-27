@@ -232,6 +232,11 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-11-27 — Anticipos registrados por socios: fecha de la papeleta (SW v208)
+- propi.solicitada ahora pide la **fecha de la papeleta** al registrar un anticipo y la guarda en la nota como «Fecha papeleta: DD-MM-AAAA».
+- Al tocar **Confirmar** en el aviso, la fecha del anticipo se pone sola en la de la papeleta (`egresos_fechaPapeleta`), y el aviso del panel lo indica. Así el anticipo queda en su día real. Esa fecha no queda «pegajosa»: el siguiente anticipo vuelve a la fecha de siempre.
+- En la lista, la fecha y hora de registro ahora dicen «Registrado en la app». Los registros antiguos, sin fecha de papeleta, siguen funcionando como antes.
+
 #### 2026-11-21 — Recaudación "Total General" + el divisor ya no se borra al escribir (SW v207)
 - Nueva categoría **Total General (todas las áreas)** para las noches en que solo se conoce el total y no el monto de cada área. Se puede elegir al editar una recaudación y filtrar con el chip "📋 Total General".
 - Regla en la capa de datos (`_recConflictoGeneral` en `supabase-config.js`): una noche se carga **por área o con un Total General, nunca ambas**; si se intenta mezclar se muestra el aviso y no se guarda (así la recaudación no se cuenta dos veces). La misma regla está en diario.propi y propi.solicitada.

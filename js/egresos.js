@@ -89,7 +89,7 @@ function egresos_render() {
                     <div style="font-size:0.72em;color:#0369a1;">Registró ${fmt(e.monto)}${e.nota ? ' · ' + _escEgr(e.nota) : ''}</div>
                     ${e.encargado ? `<div style="font-size:0.7em;color:#7c3aed;font-weight:700;margin-top:1px;">👤 Entregado por: ${_escEgr(e.encargado)}</div>` : ''}
                     ${_egrDesglose(e.billetes, e.monto)}
-                    <div style="font-size:0.7em;color:#0284c7;margin-top:2px;">📅 ${_hora(e.created_at) || 'Sin fecha'}</div>
+                    <div style="font-size:0.7em;color:#0284c7;margin-top:2px;">📅 Registrado en la app: ${_hora(e.created_at) || 'Sin fecha'}</div>
                 </div>
             </div>
             <div style="display:flex;gap:6px;margin-top:8px;">
@@ -111,6 +111,14 @@ function egresos_render() {
     box.style.display = 'block';
 }
 
+// Fecha de la papeleta (AAAA-MM-DD) que el socio anotó en propi.solicitada.
+// Viaja en la nota como «Fecha papeleta: DD-MM-AAAA». Vacía en registros
+// antiguos, que no la traían.
+function egresos_fechaPapeleta(e) {
+    const m = String((e && e.nota) || '').match(/Fecha papeleta:\s*(\d{2})-(\d{2})-(\d{4})/);
+    return m ? m[3] + '-' + m[2] + '-' + m[1] : '';
+}
+
 // Al pinchar un aviso: abrir el socio y pre-cargar el monto solicitado
 function egresos_irASocio(solicitudId) {
     const e = egresosPendientes.find(x => x.id === solicitudId);
@@ -123,6 +131,11 @@ function egresos_irASocio(solicitudId) {
         // La tarjeta del anticipo viene minimizada: acá se abre sola, porque
         // el monto queda pre-cargado y si no el aviso parecería no hacer nada.
         if (typeof panelPlegable_toggle === 'function') panelPlegable_toggle('cardAnticipo', true);
+        // El anticipo se registra con la fecha de la papeleta: es su día real,
+        // no el día en que el socio lo anotó en la app.
+        const _fp = egresos_fechaPapeleta(e);
+        const _cf = document.getElementById('fechaAnticipo');
+        if (_fp && _cf) _cf.value = _fp;   // sin 'change': no queda como fecha «pegajosa» para el siguiente
         const campo = document.getElementById('montoAnticipo');
         if (campo) {
             campo.value = String(Number(e.monto) || 0);
@@ -181,6 +194,7 @@ function egresos_pintarAvisoPanel(e) {
             <div style="flex:1;min-width:0;">
                 <div style="font-weight:800;font-size:0.82em;color:#075985;">Confirmando anticipo registrado por el socio</div>
                 <div style="font-size:0.75em;color:#0369a1;">El socio registró ${fmt(e.monto)}${e.nota ? ' · ' + _escEgr(e.nota) : ''} (ya descontado en su app). Registra el anticipo para confirmarlo.</div>
+                ${egresos_fechaPapeleta(e) ? `<div style="font-size:0.72em;color:#7c3aed;font-weight:700;margin-top:2px;">📄 La fecha del anticipo quedó en ${egresos_fechaPapeleta(e).split('-').reverse().join('-')} (la de su papeleta).</div>` : ''}
             </div>
             <button type="button" onclick="egresos_cancelarVinculo()" title="Cancelar" style="background:none;border:none;color:#0284c7;cursor:pointer;font-size:1em;">✕</button>
         </div>`;
