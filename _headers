@@ -29,3 +29,9 @@
 
 /sw2.js
   Cache-Control: no-cache, must-revalidate
+
+/cabanas/*
+  Cache-Control: no-cache, must-revalidate
+
+/cabanas/admin.html
+  X-Robots-Tag: noindex, nofollow
