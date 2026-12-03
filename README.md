@@ -232,6 +232,15 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-03 — Horarios: la revisión de la planilla muestra una fila por cada día del mes (SW Horarios v42)
+- **Problema:** la persona corregía las filas una por una y, al guardar, la app la frenaba con «Estos días aparecen dos veces con turnos distintos». Además, los días que la foto no leyó **no aparecían en la lista**: solo se nombraban en un aviso, y no había dónde elegirles el turno.
+- **Ahora la revisión tiene siempre una fila por cada día del mes, una sola vez:**
+  - **día que no se leyó:** aparece en rojo, en «— omitir —», para elegir su turno ahí mismo;
+  - **día leído varias veces:** queda en una sola fila con todas las lecturas a la vista; si dicen turnos distintos, sin elegir;
+  - **día leído varias veces con el mismo turno:** queda listo.
+- Con esto ya no se puede mandar un día repetido. El control antes de guardar se mantiene solo como resguardo.
+- La confirmación final ya no pregunta por los días elegidos a mano porque no se leyeron.
+
 #### 2026-12-03 — Horarios: error «ON CONFLICT … a second time» al guardar · doble lectura de la foto (SW Horarios v41)
 - **Bug:** al guardar una planilla leída de foto salía *«ON CONFLICT DO UPDATE command cannot affect row a second time»*.
   - **Causa:** cuando la foto leía el mismo día dos veces, las dos filas se mandaban en el mismo `upsert`, y Postgres no acepta tocar dos veces la misma fila (`socio_id, fecha`) en una sola orden. La revisión ya las marcaba como repetidas, pero igual se enviaban.

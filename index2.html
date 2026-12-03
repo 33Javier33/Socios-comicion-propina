@@ -5247,37 +5247,66 @@ function plProcesar(texto, opts){
     filas.sort((a, b) => a.fecha.localeCompare(b.fecha));
   }
   if (!filas.length) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">No reconocí ninguna fila. Cada línea debe tener el día y el horario.</div>'; return; }
+  // UNA FILA POR CADA DÍA DEL MES, una sola vez, siempre:
+  //  · el día que no se leyó aparece igual (en «omitir»), para elegirlo ahí;
+  //  · el día que se leyó dos veces queda en UNA fila con las dos lecturas
+  //    a la vista. Así no hay forma de mandar un día repetido al guardar
+  //    (antes salía «aparecen dos veces» después de haber corregido todo).
+  const diasMes = new Date(anio, mes, 0).getDate();
+  const leidos = filas.length;
+  const porFecha = {};
+  filas.forEach(f => { (porFecha[f.fecha] = porFecha[f.fecha] || []).push(f); });
+  const nombreT = id => { const x = turnos.find(y => y.id === id); return x ? x.nombre : null; };
+  const unir = (grupo) => {
+    if (grupo.length === 1) return grupo[0];
+    const ids = [...new Set(grupo.map(g => g.turno_id).filter(Boolean))];
+    const base = Object.assign({}, grupo[0]);
+    base.celda = grupo.map(g => g.celda).join('  ·  ');
+    // Si todas dicen el mismo turno (y no tienen otro problema que el de estar repetidas), queda listo.
+    if (ids.length === 1 && grupo.every(g => g.turno_id === ids[0] && (!g.aviso || /aparece \d+ veces/.test(g.aviso)))) { base.aviso = ''; base.turno_id = ids[0]; }
+    else { base.turno_id = ids[0] || null;
+      base.aviso = 'Se leyó ' + grupo.length + ' veces' + (ids.length > 1 ? ' con turnos distintos (' + ids.map(nombreT).join(' / ') + ')' : '') + ': elige mirando el papel'; }
+    return base;
+  };
+  const faltan = [];
+  const lista = [];
+  for (let n = 1; n <= diasMes; n++) {
+    const fe = `${anio}-${String(mes).padStart(2,'0')}-${String(n).padStart(2,'0')}`;
+    if (porFecha[fe]) { lista.push(unir(porFecha[fe])); delete porFecha[fe]; continue; }
+    faltan.push(n);
+    lista.push({ fecha: fe, num: n, celda: '(no se leyó)', otroMes: false, diaReal: PL_DIAS[new Date(anio, mes - 1, n).getDay()],
+      diaPlanilla: '', turno_id: null, clave: '', horas: null, aviso: 'No se leyó: elígelo mirando el papel', faltante: true });
+  }
+  // Lo que cae en el mes siguiente (la planilla suele terminar en el 1).
+  Object.keys(porFecha).sort().forEach(fe => lista.push(unir(porFecha[fe])));
+  filas = lista;
   _plFilas = filas; _plSocio = socio; _plPeriodo = MESES[mes-1] + ' ' + anio;
 
-  const conAviso = filas.filter(f => f.aviso).length;
+  const conAviso = filas.filter(f => f.aviso && !f.faltante).length;
   // De una foto, lo marcado NO queda elegido: parte en «— omitir —» y la
   // sugerencia se señala en la lista. Nada dudoso se guarda sin que la
   // persona lo elija.
-  const elegido = f => (foto && f.aviso) ? '' : f.turno_id;
+  // Un día leído varias veces con turnos distintos tampoco queda elegido.
+  const elegido = f => ((foto || /veces/.test(f.aviso || '')) && f.aviso) ? '' : f.turno_id;
   const listas   = filas.filter(f => elegido(f)).length;
-  // Días del mes que no aparecieron: la cámara puede saltarse una fila
-  // entera y, sin este aviso, ese día quedaría con su turno viejo.
-  const diasMes = new Date(anio, mes, 0).getDate();
-  const vistos = new Set(filas.filter(f => !f.otroMes).map(f => f.num));
-  const faltan = []; for (let n = 1; n <= diasMes; n++) if (!vistos.has(n)) faltan.push(n);
   const optTurno = (t, sug) => turnos.map(x =>
     `<option value="${x.id}"${x.id===t?' selected':''}>${esc(x.nombre)}${x.id===sug && x.id!==t ? ' (sugerido)' : ''}</option>`).join('');
 
   cont.innerHTML = `
     <div class="card p-3 mb-2 text-sm">
-      📋 <b>${filas.length}</b> día(s) leídos · <b class="text-emerald-400">${listas}</b> con turno
+      📋 ${MESES[mes-1]}: <b>${diasMes}</b> días · <b class="text-emerald-400">${listas}</b> listos
       ${conAviso ? ` · <b class="text-amber-400">${conAviso}</b> por revisar` : ''}
     </div>
     ${foto ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#1e40af;background:#172554;color:#bfdbfe;">
       📷 Leído desde una foto: <b>compara cada día con el papel</b> antes de guardar. Si algo salió mal, corrígelo en el cuadro de texto de arriba y toca «Leer las filas».</div>` : ''}
     ${faltan.length ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#7f1d1d;background:#3f1212;color:#fecaca;">
-      ⚠️ ${faltan.length === 1 ? 'Falta el día' : 'Faltan los días'} <b>${faltan.join(', ')}</b> de ${MESES[mes-1]}: no ${faltan.length === 1 ? 'se leyó' : 'se leyeron'}. Agrégalos en el cuadro de texto (o cárgalos después en el calendario).</div>` : ''}
+      ⚠️ ${faltan.length === 1 ? 'El día' : 'Los días'} <b>${faltan.join(', ')}</b> no ${faltan.length === 1 ? 'se leyó' : 'se leyeron'}. ${faltan.length === 1 ? 'Está' : 'Están'} en la lista de abajo en «omitir»: elige su turno ahí mirando el papel.</div>` : ''}
     ${conAviso ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#854d0e;background:#3f2d0a;color:#fde68a;">
       ${foto ? 'Las filas marcadas quedan en <b>«— omitir —»</b> y no se guardan solas. Si el papel coincide, elige el turno en la lista (la sugerencia dice «sugerido»).'
              : 'Revisa las filas marcadas antes de guardar. Puedes corregir el turno en la lista de cada día.'}</div>` : ''}
     <div class="space-y-1 mb-3" style="max-height:46vh;overflow-y:auto;">
       ${filas.map((f, i) => `
-        <div class="card p-2 flex items-center gap-2" style="${f.aviso ? 'border-color:#b45309;background:#3f2d0a;' : ''}">
+        <div class="card p-2 flex items-center gap-2" style="${f.faltante ? 'border-color:#7f1d1d;background:#3f1212;' : f.aviso ? 'border-color:#b45309;background:#3f2d0a;' : ''}">
           <div style="width:80px;flex-shrink:0;">
             <div class="text-xs font-bold">${f.num} ${esc(f.diaReal.substring(0,3))}</div>
             <div class="text-[10px] text-slate-500">${esc(f.fecha)}${f.otroMes ? ' ·otro mes' : ''}</div>
@@ -5317,7 +5346,7 @@ async function plGuardar(){
   const s = sociosMesas.find(x => x.id === _plSocio);
   // Los días marcados que se van a guardar igual: se recuerdan en la
   // confirmación, porque con la cámara son los que pueden venir mal.
-  const dudosos = _plFilas.filter((f, i) => f.aviso && (document.getElementById('plT' + i) || {}).value);
+  const dudosos = _plFilas.filter((f, i) => f.aviso && !f.faltante && (document.getElementById('plT' + i) || {}).value);
   const avisoDudosos = dudosos.length
     ? `⚠️ ${dudosos.length} de esos día(s) estaban marcados para revisar (${dudosos.map(f => f.num).join(', ')}). ¿Los comparaste con el papel?\n\n` : '';
   if (!confirm(`Se van a cargar ${rows.length} día(s) de ${_plPeriodo} para ${s ? s.nombre + ' ' + s.apellido : 'el socio'}.\n\n`
@@ -5572,6 +5601,6 @@ async function instalarApp(){
     : '💻 En Chrome/Edge:\n\nMenú ⋮ → "Instalar app" (o el ícono de instalar en la barra de direcciones).');
 }
 </script>
-<script src="js/version-horarios.js?v=23"></script>
+<script src="js/version-horarios.js?v=24"></script>
 </body>
 </html>
