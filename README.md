@@ -232,6 +232,17 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-03 — Horarios: error «ON CONFLICT … a second time» al guardar · doble lectura de la foto (SW Horarios v41)
+- **Bug:** al guardar una planilla leída de foto salía *«ON CONFLICT DO UPDATE command cannot affect row a second time»*.
+  - **Causa:** cuando la foto leía el mismo día dos veces, las dos filas se mandaban en el mismo `upsert`, y Postgres no acepta tocar dos veces la misma fila (`socio_id, fecha`) en una sola orden. La revisión ya las marcaba como repetidas, pero igual se enviaban.
+  - **Fix** en `plGuardar` y `plMasivoGuardar`: si el mismo día viene con turnos distintos no se guarda nada y se dice qué días son, para dejar uno en «omitir»; si viene con el mismo turno, se guarda una sola vez.
+- **Precisión: nada dudoso se entrega como seguro.**
+  - **Doble lectura:** cada fila se lee dos veces. La primera, tal cual; la segunda, agrandada y con **solo los caracteres que existen en la planilla** (`tessedit_char_whitelist`).
+  - **Un día queda listo solo si las dos lecturas dan el mismo turno.** Si no coinciden, o solo una lo entendió, o solo una encontró el día, se marca y se dice por qué.
+  - **Lo marcado de una foto parte en «— omitir —».** La sugerencia aparece en la lista como «(sugerido)», pero hay que elegirla a mano.
+- Con la foto real (4 recortes distintos): **23 a 26 de 31 días** quedan listos y confirmados por las dos lecturas. El resto queda marcado y sin elegir. **Ningún día mal sin aviso y ninguna fila dudosa elegida.**
+- Guía de ayuda actualizada.
+
 #### 2026-12-03 — Horarios: lectura por foto ajustada a la planilla REAL del casino (SW Horarios v40)
 - Probada con una **foto real** de la planilla de diciembre (tabla de un socio), comparando día por día contra el papel. **Antes: 11 de 31 bien. Ahora: 27 a 29 de 31**, según cómo se recorte, y **ningún día mal sin aviso** (lo demás queda marcado o avisado como faltante).
 - **Celdas negras con letra blanca** (LIBRE, VIERNES, SÁBADO): antes quedaban como manchas («EE») y se perdían filas.

@@ -4494,6 +4494,19 @@ async function plMasivoGuardar(){
     if(n) resumen.push(`${b.socio.nombre} ${b.socio.apellido}: ${n}`);
   });
   if(!rows.length) return toast('No hay días para guardar','#dc2626');
+  // Mismo socio y día dos veces: la base no lo acepta en un mismo guardado.
+  {
+    const g = {};
+    rows.forEach(r => { const k = r.socio_id + '|' + r.fecha; (g[k] = g[k] || []).push(r); });
+    const choques = Object.values(g).filter(x => new Set(x.map(r => r.turno_id)).size > 1);
+    if (choques.length) {
+      const nombre = id => { const s = sociosMesas.find(x => x.id === id); return s ? s.nombre + ' ' + s.apellido : id; };
+      alert('Estos días aparecen dos veces con turnos distintos:\n\n' + choques.map(x => nombre(x[0].socio_id) + ': ' + x[0].fecha).join('\n')
+        + '\n\nCorrige la planilla (deja una sola fila por día) y vuelve a revisar.');
+      return;
+    }
+    rows.splice(0, rows.length, ...Object.values(g).map(x => x[0]));
+  }
   if(!confirm(`Se van a cargar ${rows.length} día(s) de ${_pmPeriodo} para ${resumen.length} socio(s):\n\n`
     + resumen.join('\n') + '\n\nLos días que ya tengan turno se reemplazan.\n\n¿Confirmar?')) return;
   toast('Guardando…');
@@ -5035,7 +5048,8 @@ function plLimpiarOCR(texto, anio, mes){
         let tras = elegido.tras.replace(/^[\s\-—–:;.,*]+/, '').replace(/^([1-9])\s([05])\s*(?=H)/, '$1,$2 ');
         // Una letra o número suelto antes del turno es basura del borde de la
         // celda: «7 LISRE», «f LIZRE», «L 7,5 Hrs».
-        tras = tras.replace(/^\S\s+(?=\S{3,})/, '');
+        // (uno o varios pedacitos de 1-2 caracteres: «TT LISRE», «f 7 LIBRE»)
+        tras = tras.replace(/^(?:\S{1,2}\s+)+(?=\S{3,})/, '');
         // La celda es una sola palabra con forma de LIBRE (L…E, 4 a 6 letras,
         // sin números): en la planilla la única palabra así es LIBRE. Cubre lo
         // que sale de la letra blanca sobre negro: LOTE, LIZUE, LISTE, LIZRE.
@@ -5084,35 +5098,54 @@ async function plLeerFoto(canvas){
     estado('Enderezando y limpiando la foto…');
     await new Promise(r => setTimeout(r, 30));          // que alcance a pintarse el aviso
     const { canvas: prep, bandas } = plPrepararImagen(canvas);
-    let crudo = '';
+    // DOS LECTURAS de cada fila, preparadas distinto: (A) tal cual, con todos
+    // los caracteres; (B) agrandada y con SOLO los caracteres que existen en
+    // la planilla. Un día queda listo solo si las dos dicen el mismo turno.
+    const WL = 'LUNESMARTIÉÍCOLJVBDGÁlunesmartiécoljvbdgáHhrRsSaA0123456789:,.()-XFxfVvCc ';
+    const leer = async (img, limitado) => {
+      await w.setParameters({ tessedit_char_whitelist: limitado ? WL : '' });
+      const { data } = await w.recognize(img);
+      return (data && data.text || '').replace(/\s+/g, ' ').trim();
+    };
+    const recorte = (b, escala) => {
+      const m = Math.round(b.alto * 0.3);
+      const c = document.createElement('canvas');
+      c.width = Math.round((prep.width + 2 * m) * escala); c.height = Math.round((b.alto + 2 * m) * escala);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(prep, 0, b.top, prep.width, b.alto, m * escala, m * escala, prep.width * escala, b.alto * escala);
+      return c;
+    };
+    let crudo = '', crudoB = '';
     if (bandas.length >= 5) {
-      // Tabla con líneas: cada día por separado, en modo «una línea».
+      // Tabla con filas: cada día por separado, en modo «una línea».
       await w.setParameters({ tessedit_pageseg_mode: '7' });
-      const lineas = [];
+      const la = [], lb = [];
       for (let i = 0; i < bandas.length; i++) {
-        estado(`Leyendo la foto… día ${i + 1} de ${bandas.length}`);
-        // Cada fila se recorta en su propia imagen con margen blanco: la
-        // opción «rectangle» del lector sobre la imagen entera lee mucho peor.
-        const b = bandas[i], m = Math.round(b.alto * 0.3);
-        const fila = document.createElement('canvas'); fila.width = prep.width + 2 * m; fila.height = b.alto + 2 * m;
-        const gf = fila.getContext('2d'); gf.fillStyle = '#fff'; gf.fillRect(0, 0, fila.width, fila.height);
-        gf.drawImage(prep, 0, b.top, prep.width, b.alto, m, m, prep.width, b.alto);
-        const { data } = await w.recognize(fila);
-        lineas.push((data && data.text || '').replace(/\s+/g, ' ').trim());
+        estado(`Leyendo la foto con cuidado… día ${i + 1} de ${bandas.length}`);
+        la.push(await leer(recorte(bandas[i], 1), false));
+        lb.push(await leer(recorte(bandas[i], 1.4), true));
       }
-      crudo = lineas.join('\n');
+      crudo = la.join('\n'); crudoB = lb.join('\n');
     } else {
-      // Sin líneas de tabla: la página entera como un bloque de filas.
+      // Sin filas separables: la página entera como un bloque, dos veces.
       await w.setParameters({ tessedit_pageseg_mode: '6' });
-      _plTessProgreso = (m) => { if (m.status === 'recognizing text') estado('Leyendo la foto… ' + Math.round((m.progress || 0) * 100) + '%'); };
-      const { data } = await w.recognize(prep);
-      crudo = data && data.text || '';
+      estado('Leyendo la foto con cuidado… (1 de 2)');
+      await w.setParameters({ tessedit_char_whitelist: '' });
+      crudo = ((await w.recognize(prep)).data || {}).text || '';
+      estado('Leyendo la foto con cuidado… (2 de 2)');
+      await w.setParameters({ tessedit_char_whitelist: WL });
+      crudoB = ((await w.recognize(prep)).data || {}).text || '';
     }
-    const texto = plLimpiarOCR(crudo, parseInt(document.getElementById('plAnio').value, 10), parseInt(document.getElementById('plMes').value, 10));
+    await w.setParameters({ tessedit_char_whitelist: '' });
+    const _an = parseInt(document.getElementById('plAnio').value, 10), _me = parseInt(document.getElementById('plMes').value, 10);
+    const texto = plLimpiarOCR(crudo, _an, _me);
+    const textoB = plLimpiarOCR(crudoB, _an, _me);
+    window._plLecturas = { a: crudo, b: crudoB };   // para revisar qué leyó cada pasada
     if (!texto.trim()) throw new Error('No se reconoció ninguna fila en la foto');
     const ta = document.getElementById('plTexto'); if (ta) ta.value = texto;
     _plDeFoto = true;
-    plProcesar(texto, { foto: true });
+    plProcesar(texto, { foto: true, segunda: textoB });
   } catch (e) {
     const msg = e.message === '__SIN_LECTOR__'
       ? 'No se pudo descargar el lector de fotos. Revisa la conexión a internet e intenta de nuevo (solo la primera vez necesita descargarlo).'
@@ -5191,19 +5224,44 @@ function plProcesar(texto, opts){
   if (!socio) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">Elige primero el socio.</div>'; return; }
   if (!mes || !anio) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">Falta el mes o el año.</div>'; return; }
 
-  const filas = plParsear(texto, anio, mes, { foto });
+  let filas = plParsear(texto, anio, mes, { foto });
+  // Consenso con la segunda lectura de la foto. Solo al leer la foto: si la
+  // persona corrigió el texto a mano y vuelve a leer, manda lo que escribió.
+  if (foto && opts && opts.segunda != null) {
+    const otra = {};
+    plParsear(opts.segunda, anio, mes, { foto }).forEach(f => { if (!otra[f.fecha]) otra[f.fecha] = f; });
+    const nombreT = id => { const x = turnos.find(y => y.id === id); return x ? x.nombre : 'nada claro'; };
+    filas.forEach(f => {
+      const o = otra[f.fecha];
+      if (f.turno_id && !f.aviso) {
+        if (!o || o.turno_id !== f.turno_id)
+          f.aviso = `Las dos lecturas no coinciden (${nombreT(f.turno_id)} / ${o ? nombreT(o.turno_id) : 'no se leyó'}): compáralo con el papel`;
+      } else if (!f.turno_id && o && o.turno_id && !o.aviso) {
+        f.turno_id = o.turno_id; f.celda = f.celda + '  ·  2ª lectura: ' + o.celda;
+        f.aviso = 'Solo la segunda lectura lo entendió: compáralo con el papel';
+      }
+      delete otra[f.fecha];
+    });
+    // Días que solo leyó la segunda: se agregan marcados.
+    Object.values(otra).forEach(o => { if (o.turno_id) { o.aviso = 'Solo la segunda lectura encontró este día: compáralo con el papel'; filas.push(o); } });
+    filas.sort((a, b) => a.fecha.localeCompare(b.fecha));
+  }
   if (!filas.length) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">No reconocí ninguna fila. Cada línea debe tener el día y el horario.</div>'; return; }
   _plFilas = filas; _plSocio = socio; _plPeriodo = MESES[mes-1] + ' ' + anio;
 
   const conAviso = filas.filter(f => f.aviso).length;
-  const listas   = filas.filter(f => f.turno_id).length;
+  // De una foto, lo marcado NO queda elegido: parte en «— omitir —» y la
+  // sugerencia se señala en la lista. Nada dudoso se guarda sin que la
+  // persona lo elija.
+  const elegido = f => (foto && f.aviso) ? '' : f.turno_id;
+  const listas   = filas.filter(f => elegido(f)).length;
   // Días del mes que no aparecieron: la cámara puede saltarse una fila
   // entera y, sin este aviso, ese día quedaría con su turno viejo.
   const diasMes = new Date(anio, mes, 0).getDate();
   const vistos = new Set(filas.filter(f => !f.otroMes).map(f => f.num));
   const faltan = []; for (let n = 1; n <= diasMes; n++) if (!vistos.has(n)) faltan.push(n);
-  const optTurno = t => turnos.map(x =>
-    `<option value="${x.id}"${x.id===t?' selected':''}>${esc(x.nombre)}</option>`).join('');
+  const optTurno = (t, sug) => turnos.map(x =>
+    `<option value="${x.id}"${x.id===t?' selected':''}>${esc(x.nombre)}${x.id===sug && x.id!==t ? ' (sugerido)' : ''}</option>`).join('');
 
   cont.innerHTML = `
     <div class="card p-3 mb-2 text-sm">
@@ -5215,7 +5273,8 @@ function plProcesar(texto, opts){
     ${faltan.length ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#7f1d1d;background:#3f1212;color:#fecaca;">
       ⚠️ ${faltan.length === 1 ? 'Falta el día' : 'Faltan los días'} <b>${faltan.join(', ')}</b> de ${MESES[mes-1]}: no ${faltan.length === 1 ? 'se leyó' : 'se leyeron'}. Agrégalos en el cuadro de texto (o cárgalos después en el calendario).</div>` : ''}
     ${conAviso ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#854d0e;background:#3f2d0a;color:#fde68a;">
-      Revisa las filas marcadas antes de guardar. Podés corregir el turno en la lista de cada día.</div>` : ''}
+      ${foto ? 'Las filas marcadas quedan en <b>«— omitir —»</b> y no se guardan solas. Si el papel coincide, elige el turno en la lista (la sugerencia dice «sugerido»).'
+             : 'Revisa las filas marcadas antes de guardar. Puedes corregir el turno en la lista de cada día.'}</div>` : ''}
     <div class="space-y-1 mb-3" style="max-height:46vh;overflow-y:auto;">
       ${filas.map((f, i) => `
         <div class="card p-2 flex items-center gap-2" style="${f.aviso ? 'border-color:#b45309;background:#3f2d0a;' : ''}">
@@ -5228,7 +5287,7 @@ function plProcesar(texto, opts){
             ${f.aviso ? `<div class="text-[10px] text-amber-300">⚠️ ${esc(f.aviso)}</div>` : ''}
           </div>
           <select id="plT${i}" class="fld" style="width:auto;max-width:135px;padding:5px;font-size:12px;">
-            <option value="">— omitir —</option>${optTurno(f.turno_id)}
+            <option value="">— omitir —</option>${optTurno(elegido(f), f.turno_id)}
           </select>
         </div>`).join('')}
     </div>
@@ -5240,9 +5299,21 @@ async function plGuardar(){
   const rows = [];
   _plFilas.forEach((f, i) => {
     const tid = (document.getElementById('plT' + i) || {}).value;
-    if (tid) rows.push({ id: uid('ex'), socio_id: _plSocio, fecha: f.fecha, turno_id: tid });
+    if (tid) rows.push({ id: uid('ex'), socio_id: _plSocio, fecha: f.fecha, turno_id: tid, _num: f.num });
   });
   if (!rows.length) return toast('No hay días para guardar', '#dc2626');
+  // Un mismo día no puede ir dos veces en el mismo guardado (la base lo
+  // rechaza con «ON CONFLICT … cannot affect row a second time»). Si las dos
+  // filas dicen lo mismo se guarda una; si dicen distinto, decide la persona.
+  const porFecha = {};
+  rows.forEach(r => { (porFecha[r.fecha] = porFecha[r.fecha] || []).push(r); });
+  const choques = Object.values(porFecha).filter(g => new Set(g.map(r => r.turno_id)).size > 1);
+  if (choques.length) {
+    alert('Estos días aparecen dos veces con turnos distintos: ' + choques.map(g => g[0]._num).join(', ')
+      + '.\n\nDeja en «— omitir —» la fila que no corresponde y vuelve a guardar.');
+    return;
+  }
+  rows.splice(0, rows.length, ...Object.values(porFecha).map(g => { const r = Object.assign({}, g[0]); delete r._num; return r; }));
   const s = sociosMesas.find(x => x.id === _plSocio);
   // Los días marcados que se van a guardar igual: se recuerdan en la
   // confirmación, porque con la cámara son los que pueden venir mal.
@@ -5332,7 +5403,8 @@ const GUIA = [
     cuerpo:`<p>En vez de poner turno por turno, puedes cargar la planilla que ya tienes hecha. Hay dos botones:</p>
       <p><b>📸 Importar planilla de un socio</b> — le sacas una foto a su columna (📷 Tomar foto o 🖼️ Subir imagen), o pegas las filas como texto.</p>
       <p><b>La foto se lee gratis en el mismo teléfono</b> (la primera vez descarga el lector, unos MB). Para que lea bien: <b>derecha, con buena luz, sin sombra</b>, y recorta solo la tabla. Lo leído queda escrito en el cuadro: si algo salió mal, lo corriges ahí y tocas «Leer las filas».</p>
-      <p>La foto puede confundir un número, así que la app <b>marca en naranja</b> lo dudoso: un horario que no calza con ningún turno (si se parece a uno solo, te lo propone), horas que no calzan con el horario, un día que no corresponde al día de la semana, o que se repite. Y te avisa qué días <b>faltaron</b>. <b>Compara siempre con el papel</b> antes de guardar.</p>
+      <p>La foto puede confundir un número, así que la app <b>marca en naranja</b> lo dudoso: un horario que no calza con ningún turno (si se parece a uno solo, te lo propone), horas que no calzan con el horario, un día que no corresponde al día de la semana, o que se repite. Y te avisa qué días <b>faltaron</b>.</p>
+      <p><b>Cada fila se lee dos veces</b>, de dos formas distintas. Un día queda listo solo si las dos lecturas dicen lo mismo. Todo lo marcado <b>queda en «— omitir —»</b>: no se guarda a menos que tú elijas el turno. <b>Compara siempre con el papel</b> antes de guardar.</p>
       <p><b>📥 Importar planilla de TODOS</b> — pegas la planilla completa de una vez. El truco es poner <b>el nombre del socio en una línea sola</b> antes de sus días:</p>
       <pre>Carlos Perez
 Jueves   1   7,5 Hrs 20:30 a 04:30
@@ -5500,6 +5572,6 @@ async function instalarApp(){
     : '💻 En Chrome/Edge:\n\nMenú ⋮ → "Instalar app" (o el ícono de instalar en la barra de direcciones).');
 }
 </script>
-<script src="js/version-horarios.js?v=22"></script>
+<script src="js/version-horarios.js?v=23"></script>
 </body>
 </html>
