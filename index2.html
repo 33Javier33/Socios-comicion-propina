@@ -2760,99 +2760,96 @@ async function covRender(){
   const y=covDate.getFullYear(), m=covDate.getMonth();
   const desde=fechaISO(new Date(y,m,1)), hasta=fechaISO(new Date(y,m+1,0));
 
-  // Una sola consulta para todos los socios, no una por cabeza.
+  // Días cargados del mes, de todos los socios. Se pide por páginas de 1000:
+  // Supabase no entrega más de 1000 filas por consulta y, con 30 socios por
+  // 31 días, una sola consulta cortaba datos y mostraba días «faltantes» que
+  // sí estaban cargados.
   let excPorSocio={};
   if(sociosMesas.length){
-    const {data}=await db.from('horarios_excepciones').select('socio_id,fecha')
-      .in('socio_id', sociosMesas.map(s=>s.id)).gte('fecha',desde).lte('fecha',hasta);
-    (data||[]).forEach(e=>{ (excPorSocio[e.socio_id]=excPorSocio[e.socio_id]||{})[e.fecha.substring(0,10)]=1; });
+    const ids=sociosMesas.map(s=>s.id);
+    for(let desdeFila=0; ; desdeFila+=1000){
+      const {data, error}=await db.from('horarios_excepciones').select('socio_id,fecha')
+        .in('socio_id', ids).gte('fecha',desde).lte('fecha',hasta)
+        .order('socio_id').order('fecha').range(desdeFila, desdeFila+999);
+      if(error){ if(cont) cont.innerHTML='<div class="text-red-400 text-xs text-center py-4">No se pudo consultar: '+esc(error.message)+'</div>'; return; }
+      (data||[]).forEach(e=>{ (excPorSocio[e.socio_id]=excPorSocio[e.socio_id]||{})[String(e.fecha).substring(0,10)]=1; });
+      if(!data || data.length<1000) break;
+    }
   }
 
-  const conTurno=[], incompletos=[], sinTurno=[];
+  // Cuatro situaciones, cada una con lo que hay que hacer:
+  //  · Completo: todos los días del mes cargados (planilla).
+  //  · Le faltan días: tiene planilla, pero algunos días quedaron sin cargar
+  //    (por ejemplo, los que la foto no leyó y quedaron en «omitir»). Se
+  //    dicen CUÁLES, y cada uno se abre con un toque.
+  //  · Sin planilla del mes: ningún día cargado; solo lo que diga su grupo.
+  //    Si el grupo usa «Trabaja» sin horario, no se sabe a qué hora entra.
+  //  · Sin nada: ni días cargados ni grupo.
+  const completos=[], conFaltas=[], soloGrupo=[], sinNada=[];
   sociosMesas.forEach(s=>{
     const exc=excPorSocio[s.id]||{};
-    const gid=asignaciones[s.id];
-    const faltan=dias.filter(d=>!exc[fechaISO(d)]).map(d=>d.getDate());
+    const faltan=dias.filter(d=>!exc[fechaISO(d)]);
     const cargados=dias.length-faltan.length;
     const nombre=`${s.nombre} ${s.apellido}`.trim();
-    if(gid){
-      const g=gruposMap[gid];
-      const gnom='Grupo: '+((g||{}).nombre||'—');
-      // Un paso del ciclo puede ser el turno genérico "Trabaja", que NO tiene
-      // horario cargado. El día se pinta como ocupado, pero el socio no sabe a
-      // qué hora entra. Contarlo como "con turnos" sin más era engañoso: se
-      // avisa cuántos pasos del ciclo están así.
-      const sinHorario = ((g&&g.ciclo)||[]).filter(id=>{
-        const t=turnosMap[id];
-        return t && !t.es_libre && !t.hora_inicio && !t.hora_fin;
-      }).length;
-      // Con grupo, el ciclo tapa cualquier hueco, así que nunca queda un día
-      // "sin turno". Pero eso ESCONDE una carga a medias: si se importó la
-      // planilla y quedó por la mitad, los días que faltan los inventa el
-      // ciclo y pueden no ser los de la hoja. Se avisa en vez de callarlo.
-      const base={ s, nombre, sinHorario:(sinHorario&&faltan.length)?sinHorario:0 };
-      if(cargados===0)            conTurno.push({ ...base, via:gnom });
-      else if(!faltan.length)     conTurno.push({ ...base, via:'Cargado día por día · '+gnom, sinHorario:0 });
-      else                        conTurno.push({ ...base, via:gnom, mixto:{cargados, faltan} });
-    } else if(!faltan.length && dias.length){
-      conTurno.push({ s, nombre, via:'Cargado día por día' });
-    } else if(faltan.length < dias.length){
-      incompletos.push({ s, nombre, faltan });
-    } else {
-      sinTurno.push({ s, nombre });
-    }
+    const gid=asignaciones[s.id], g=gid?gruposMap[gid]:null;
+    const grupoTxt = g ? 'Grupo: '+(g.nombre||'—') : '';
+    const sinHora = g ? ((g.ciclo||[]).some(id=>{ const tt=turnosMap[id]; return tt && !tt.es_libre && !tt.hora_inicio && !tt.hora_fin; })) : false;
+    if(dias.length && !faltan.length)  completos.push({ s, nombre, cargados });
+    else if(cargados>0)                 conFaltas.push({ s, nombre, cargados, faltan, grupoTxt });
+    else if(g)                          soloGrupo.push({ s, nombre, grupoTxt, sinHora });
+    else                                sinNada.push({ s, nombre });
   });
   const ordenar=a=>a.sort((x,y)=>x.nombre.localeCompare(y.nombre));
-  ordenar(conTurno); ordenar(incompletos); ordenar(sinTurno);
+  [completos, conFaltas, soloGrupo, sinNada].forEach(ordenar);
+  conFaltas.sort((a,b)=>b.faltan.length-a.faltan.length || a.nombre.localeCompare(b.nombre));
 
-  const nMixtos=conTurno.filter(o=>o.mixto||o.sinHorario).length;
   const res=document.getElementById('covResumen');
   if(res) res.innerHTML=
-      `<b class="text-emerald-300">${conTurno.length-nMixtos}</b> con turnos`
-    + (nMixtos?` · <b class="text-amber-300">${nMixtos}</b> a medias`:'')
-    + (incompletos.length?` · <b class="text-amber-300">${incompletos.length}</b> incompletos`:'')
-    + (sinTurno.length?` · <b class="text-red-300">${sinTurno.length}</b> sin turnos`:'')
+      `<b class="text-emerald-300">${completos.length}</b> completos`
+    + (conFaltas.length?` · <b class="text-amber-300">${conFaltas.length}</b> con días faltantes`:'')
+    + (soloGrupo.length?` · <b class="text-orange-300">${soloGrupo.length}</b> sin planilla`:'')
+    + (sinNada.length?` · <b class="text-red-300">${sinNada.length}</b> sin nada`:'')
     + ` · ${MESES[covDate.getMonth()]}`;
   if(!cont) return;
+  if(!sociosMesas.length){ cont.innerHTML='<div class="text-slate-500 text-xs text-center py-4">No hay socios de Mesas cargados.</div>'; return; }
 
   const fila=(o, color, extra)=>`
     <div onclick="covIrA('${o.s.id}')" style="display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;
          background:#0f172a;border-left:3px solid ${color};margin-bottom:4px;cursor:pointer;">
       <div style="flex:1;min-width:0">
         <div class="text-sm font-bold" style="color:#e2e8f0">${esc(o.nombre)}</div>
-        <div class="text-[11px]" style="color:${color}">${extra}</div>
+        <div class="text-[11px]" style="color:${color};line-height:1.45">${extra}</div>
       </div>
       <span class="text-slate-600 text-xs">›</span>
     </div>`;
-
-  const bloque=(titulo, color, arr, fn)=> !arr.length ? '' :
+  const bloque=(titulo, color, arr, fn, ayuda)=> !arr.length ? '' :
     `<div style="margin-bottom:12px">
-       <div class="text-[11px] font-bold uppercase tracking-wide mb-1.5" style="color:${color}">${titulo} (${arr.length})</div>
+       <div class="text-[11px] font-bold uppercase tracking-wide mb-1" style="color:${color}">${titulo} (${arr.length})</div>
+       ${ayuda?`<div class="text-[10px] text-slate-500 mb-1.5">${ayuda}</div>`:''}
        ${arr.map(fn).join('')}
      </div>`;
-
-  if(!sociosMesas.length){ cont.innerHTML='<div class="text-slate-500 text-xs text-center py-4">No hay socios de Mesas cargados.</div>'; return; }
+  // Cada día que falta es un botón que abre ESE día del socio para cargarlo.
+  const chip=(sid, d)=>`<button type="button" onclick="event.stopPropagation();covDia('${sid}','${fechaISO(d)}')"
+      style="display:inline-block;margin:3px 4px 0 0;padding:2px 8px;border-radius:999px;background:#422006;border:1px solid #b45309;
+             color:#fde68a;font-size:11px;font-weight:700;cursor:pointer;">${d.getDate()} ${PL_DIAS[d.getDay()].substring(0,2)}</button>`;
 
   cont.innerHTML =
-      bloque('Sin turnos', '#f87171', sinTurno, o=>fila(o,'#f87171','Ningún día del mes · sin grupo'))
-    + bloque('Incompletos', '#fbbf24', incompletos, o=>{
-        const l=o.faltan;
-        const txt = l.length>10 ? l.slice(0,10).join(', ')+' y '+(l.length-10)+' más' : l.join(', ');
-        return fila(o,'#fbbf24',`Faltan ${l.length} día${l.length===1?'':'s'}: ${txt}`);
-      })
-    + bloque('Con turnos', '#34d399', conTurno, o=>{
-        const avisos=[];
-        if(o.mixto){
-          const l=o.mixto.faltan;
-          const txt = l.length>10 ? l.slice(0,10).join(', ')+' y '+(l.length-10)+' más' : l.join(', ');
-          avisos.push(`⚠️ ${o.mixto.cargados} días cargados · los otros ${l.length} los pone el ciclo: ${txt}`);
-        }
-        if(o.sinHorario) avisos.push(`⚠️ El ciclo tiene ${o.sinHorario} paso${o.sinHorario===1?'':'s'} «Trabaja» <b>sin horario</b>: esos días marcan que trabaja, pero no a qué hora`);
-        if(!avisos.length) return fila(o,'#34d399',esc(o.via));
-        return fila(o,'#fbbf24', esc(o.via)+avisos.map(a=>`<br><span style="color:#fcd34d">${a}</span>`).join(''));
-      })
-    + (incompletos.length||sinTurno.length
-        ? '<p class="text-[11px] text-slate-500 mt-1">💡 Toca un socio para abrir su calendario y cargarle los turnos.</p>' : '');
+      bloque('Les faltan días', '#fbbf24', conFaltas, o=>fila(o,'#fbbf24',
+        `${o.cargados} de ${dias.length} días cargados · faltan <b>${o.faltan.length}</b>${o.grupoTxt?' <span style="color:#94a3b8">(esos días hoy los pone el ciclo del grupo)</span>':''}<br>`
+        + o.faltan.map(d=>chip(o.s.id, d)).join('')),
+        'Toca un día para cargarle el turno.')
+    + bloque('Sin planilla del mes', '#fb923c', soloGrupo, o=>fila(o,'#fb923c',
+        esc(o.grupoTxt)+' · ningún día cargado'
+        + (o.sinHora?'<br><span style="color:#fdba74">⚠️ El grupo dice «Trabaja» sin horario: no se sabe a qué hora entra. Carga su planilla.</span>':'')))
+    + bloque('Sin nada', '#f87171', sinNada, o=>fila(o,'#f87171','Ni días cargados ni grupo'))
+    + bloque('Completos', '#34d399', completos, o=>fila(o,'#34d399',`Los ${dias.length} días cargados`));
+}
+
+// Abre el calendario del socio en ese día, para cargarle el turno que falta.
+async function covDia(socioId, iso){
+  covIrA(socioId);
+  await new Promise(r => setTimeout(r, 450));      // que el calendario alcance a cargar
+  supDiaClick(iso);
 }
 
 // Al tocar un socio de la lista se abre su calendario, que es lo que sigue.
@@ -5425,7 +5422,7 @@ const GUIA = [
   { id:'sup-calendario', para:'super', icono:'🗓️', titulo:'Calendario: el día a día',
     cuerpo:`<p>Esta es la pantalla donde más vas a estar. Tiene tres cosas:</p>
       <p><b>🕐 Quién trabaja hoy</b> — la respuesta a «¿quién entra y a qué hora?». Están agrupados por horario: a las 20:30 entran estos, a las 16:00 estos otros. Puedes mirar <b>cualquier otro día</b> con el selector de fecha o las flechas. Los que no trabajan quedan abajo, plegados.</p>
-      <p><b>📊 Quién tiene turnos</b> — del mes elegido, quién ya tiene sus turnos cargados y a quién le faltan. Lo que hay que revisar sale primero.</p>
+      <p><b>📊 Quién tiene turnos</b> — del mes elegido, cada socio en una de cuatro listas: <b>les faltan días</b> (con los días exactos: toca uno y se abre para cargarle el turno), <b>sin planilla del mes</b> (solo su grupo; si el grupo dice «Trabaja» sin hora, no se sabe a qué hora entra), <b>sin nada</b> y <b>completos</b> (todos los días cargados).</p>
       <p><b>Ver calendario de un socio</b> — escribes su nombre y se abre su mes. Ahí puedes <b>tocar un día</b> para cambiarle el turno solo ese día, y con el <b>🖨</b> imprimir su mes en una hoja.</p>` },
 
   { id:'sup-importar', para:'super', icono:'📸', titulo:'Cargar la planilla del mes',
@@ -5601,6 +5598,6 @@ async function instalarApp(){
     : '💻 En Chrome/Edge:\n\nMenú ⋮ → "Instalar app" (o el ícono de instalar en la barra de direcciones).');
 }
 </script>
-<script src="js/version-horarios.js?v=24"></script>
+<script src="js/version-horarios.js?v=25"></script>
 </body>
 </html>

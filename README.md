@@ -232,6 +232,18 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-03 — Horarios: «Quién tiene turnos» dice exactamente qué falta (SW Horarios v43)
+- **Problema:** en «a medias» se mezclaban dos cosas distintas, y por eso aparecían tantos «con problemas»:
+  - socios con su planilla casi completa, a los que les faltaban 1 a 3 días, sin decir cuáles;
+  - socios sin ningún día cargado cuyo grupo dice «Trabaja» sin horario.
+- **Ahora hay cuatro listas** (`covRender`):
+  - **Les faltan días:** «28 de 31 cargados · faltan 3», con **cada día faltante como botón**. Al tocarlo se abre ese día del socio para cargarle el turno (`covDia`). Se ordena por los que más faltan.
+  - **Sin planilla del mes:** ningún día cargado, solo el grupo, con aviso si el grupo usa «Trabaja» sin horario.
+  - **Sin nada:** ni días ni grupo.
+  - **Completos:** todos los días del mes cargados.
+- **La consulta de días cargados se pide por páginas de 1000.** Supabase no devuelve más de 1000 filas por consulta; con más socios o meses largos, una sola consulta habría cortado datos y mostrado como faltantes días que sí estaban.
+- Verificado leyendo los datos reales de diciembre (sin escribir nada): «10 completos · 8 con días faltantes · 12 sin planilla · 3 sin nada». Cada faltante coincide con lo cargado en la base, y el botón de un día abre su editor.
+
 #### 2026-12-03 — Horarios: la revisión de la planilla muestra una fila por cada día del mes (SW Horarios v42)
 - **Problema:** la persona corregía las filas una por una y, al guardar, la app la frenaba con «Estos días aparecen dos veces con turnos distintos». Además, los días que la foto no leyó **no aparecían en la lista**: solo se nombraban en un aviso, y no había dónde elegirles el turno.
 - **Ahora la revisión tiene siempre una fila por cada día del mes, una sola vez:**
