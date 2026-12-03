@@ -232,6 +232,29 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-03 — Horarios: la planilla vuelve a leerse desde una foto, gratis en el teléfono (SW Horarios v39)
+- **📷 Tomar foto / 🖼️ Subir imagen** vuelven a «Importar planilla del mes» (un socio). Se recupera el recortador de sep-2026 (rotar, recortar, «Todo»).
+- **Lectura gratis en el propio teléfono con Tesseract.js 5.1.1** (CDN jsdelivr, idioma español). Sin cuentas ni claves: no se usa la función `leer-planilla` ni Anthropic. La primera vez descarga el lector (unos MB) y después queda en caché.
+- **Por qué ahora sí:** en sep-2026 se descartó porque leía `04:30` como `04:40` y perdía las filas grises. Ahora la foto se prepara antes de leer (`plPrepararImagen`):
+  1. se endereza sola (`plAnguloInclinacion`);
+  2. el fondo se empareja dividiendo por el promedio de la zona, así la sombra no molesta y la letra gris no se pierde;
+  3. **se borran las líneas de la tabla**: largas y delgadas, para no confundirlas con texto borroso;
+  4. **se lee fila por fila**, cada día recortado aparte en modo «una línea». Las filas se separan por las líneas o por el espacio en blanco entre renglones; se usa la separación que encuentre más filas.
+- **Limpieza del texto leído** (`plLimpiarOCR`): O→0 y l→1 en horas y números, días de la semana y LIBRE/LXF parecidos, horas pegadas («75Hrs2030a0430» → «7,5 Hrs 20:30 a 04:30»).
+  - El **número del día se elige con el calendario**: con el mes y el año, «Martes» solo puede ser ciertos números, y entre lo leído se toma el que calza («17 5 Hrs» → 1).
+- **Redes de seguridad en la revisión** (solo para lo leído de una foto, salvo las dos últimas, que valen para todo):
+  - un horario que no existe pero está a **un dígito de un solo turno** se propone marcado en naranja («Se leyó 20:30-04:40: ¿es 20:30-04:30?»); si hay dos parecidos, no se adivina;
+  - las **horas escritas** («7,5 Hrs») tienen que calzar con lo que dura el horario menos la colación;
+  - aviso de los **días del mes que no se leyeron**;
+  - la confirmación final recuerda cuántos días marcados se van a guardar;
+  - **salto en la secuencia** (sábado 5 → domingo 27) y **día repetido** se marcan;
+  - el **paso al mes siguiente** solo ocurre cuando la planilla va del 27 en adelante y vuelve a 1-3. Antes, un número mal leído a mitad de mes mandaba el resto de los días al mes siguiente.
+- Probado con planillas de prueba fotografiadas con distintos defectos:
+  - foto razonable (torcida hasta 3°, comprimida, en alta resolución con desenfoque): **25 a 30 de 31 días** leídos bien;
+  - foto muy borrosa en baja resolución: **14**.
+  - En **todas**, lo que no se leyó bien quedó marcado o avisado como faltante: **ningún día mal sin aviso**.
+- Guía de ayuda («Cargar la planilla del mes») actualizada con cómo sacar la foto y qué significa lo marcado.
+
 #### 2026-11-27 — Se resalta la denominación que se está anotando (SW v209)
 - Nuevo `js/den-resalta.js`: en cualquier grilla de cantidades por billete o moneda, al poner el cursor en una cantidad (o tocar sus botones − / +), su denominación se pinta de azul y la fila se marca. Así se sabe a qué billete va el número.
 - Funciona en el desglose de anticipo (y su edición), verificar recaudación, conteo del arqueo, canje y retiro de donaciones, y en cualquier grilla nueva sin tocarla.

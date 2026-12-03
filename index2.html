@@ -3932,9 +3932,33 @@ function plBuscarTurno(clave){
 }
 
 // Texto completo de la planilla → una fila por día, ya validada.
-function plParsear(texto, anio, mes){
+// Turno a UN dígito de distancia del horario leído, si hay uno solo así.
+// Sirve para lo que lee la cámara: 04:30 leído como 04:40.
+function plTurnoParecido(clave){
+  const dig = s => String(s || '').replace(/\D/g, '');
+  const leido = dig(clave);
+  if (leido.length !== 8) return null;
+  const cands = turnos.filter(x => x.hora_inicio && x.hora_fin && !x.es_libre).map(x => {
+    const k = (plHHMM(x.hora_inicio) + plHHMM(x.hora_fin)).replace(/\D/g, '').padStart(8, '0');
+    let d = 0; for (let i = 0; i < 8; i++) if (k[i] !== leido[i]) d++;
+    return { x, d };
+  });
+  const uno = cands.filter(c => c.d === 1);
+  return uno.length === 1 && !cands.some(c => c.d === 0) ? uno[0].x : null;
+}
+// Lo que dura un horario «20:30-04:30» en horas (cruza la medianoche).
+function plDuracion(clave){
+  const m = String(clave || '').match(/^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  let a = (+m[1]) * 60 + (+m[2]), b = (+m[3]) * 60 + (+m[4]);
+  if (b <= a) b += 24 * 60;
+  return (b - a) / 60;
+}
+
+function plParsear(texto, anio, mes, opts){
+  const foto = !!(opts && opts.foto);
   const filas = [];
-  let mesActual = mes, anioActual = anio, previo = 0;
+  let mesActual = mes, anioActual = anio, previo = 0, diaPrevioP = -1;
   String(texto||'').split(/\r?\n/).forEach(linea => {
     const l = linea.trim();
     if (!l) return;
@@ -3947,8 +3971,22 @@ function plParsear(texto, anio, mes){
     if (!m) return;
     const diaTxt = m[1] || '', num = parseInt(m[2], 10), celda = m[3];
     if (!num || num > 31) return;
-    if (num < previo) { mesActual++; if (mesActual > 12) { mesActual = 1; anioActual++; } }
-    previo = num;
+    // Pasa al mes siguiente solo cuando la planilla viene en los últimos días
+    // y vuelve a empezar (…30, 31, 1). Un número fuera de orden a mitad de
+    // mes es un error de lectura: se marca y no arrastra al resto a otro mes.
+    let fueraDeOrden = false;
+    const previoAntes = previo;
+    // Salto: días de la semana seguidos (sábado → domingo) pero el número
+    // no es el que sigue (5 → 27). Uno de los dos se leyó mal.
+    const idxDia = diaTxt ? PL_DIAS.findIndex(x => plNorm(x) === plNorm(diaTxt)) : -1;
+    const salto = previo && idxDia >= 0 && diaPrevioP >= 0 && idxDia === (diaPrevioP + 1) % 7
+      && num > previo + 1 && !(previo >= 27 && num <= 3);
+    diaPrevioP = idxDia;
+    if (num < previo) {
+      if (previo >= 27 && num <= 3) { mesActual++; if (mesActual > 12) { mesActual = 1; anioActual++; } }
+      else fueraDeOrden = true;
+    }
+    if (!fueraDeOrden) previo = num;
     const d = new Date(anioActual, mesActual - 1, num);
     const fila = {
       fecha: `${anioActual}-${String(mesActual).padStart(2,'0')}-${String(num).padStart(2,'0')}`,
@@ -3956,6 +3994,8 @@ function plParsear(texto, anio, mes){
       diaReal: PL_DIAS[d.getDay()], diaPlanilla: diaTxt,
       turno_id: null, clave: '', horas: null, aviso: ''
     };
+    if (fueraDeOrden) fila.aviso = `El ${num} viene después del ${previoAntes}: ¿se leyó bien el número?`;
+    if (salto) fila.aviso = `Después del ${previoAntes} viene el ${num}: ¿se leyó bien el número?`;
     // La fecha existe de verdad (un 31 de septiembre no).
     if (d.getMonth() !== (mesActual - 1)) { fila.aviso = 'Ese día no existe en el mes'; filas.push(fila); return; }
     // El día de la semana de la planilla tiene que calzar con el calendario.
@@ -3967,9 +4007,26 @@ function plParsear(texto, anio, mes){
     if (!c) { fila.aviso = fila.aviso || `No se entiende "${celda}"`; filas.push(fila); return; }
     fila.clave = c.clave; fila.horas = c.horas;
     fila.turno_id = plBuscarTurno(c.clave);
+    if (!fila.turno_id && foto) {
+      // La cámara confunde un dígito: se PROPONE el turno parecido, marcado.
+      const p = plTurnoParecido(c.clave);
+      if (p) { fila.turno_id = p.id; fila.sugerido = true;
+        fila.aviso = `Se leyó ${c.clave}: ¿es ${plHHMM(p.hora_inicio)}-${plHHMM(p.hora_fin)}? Compáralo con el papel`; }
+    }
     if (!fila.turno_id) fila.aviso = fila.aviso || `No hay un turno creado para ${c.clave}`;
+    // Las horas escritas («7,5 Hrs») tienen que calzar con lo que dura el
+    // horario menos la media hora de colación. Si no, algo se leyó mal.
+    if (foto && !fila.aviso && c.horas != null) {
+      const dur = plDuracion(c.clave);
+      if (dur != null && Math.abs(dur - 0.5 - c.horas) > 0.01)
+        fila.aviso = `Dice ${String(c.horas).replace('.', ',')} Hrs pero ${c.clave} son ${String(dur - 0.5).replace('.', ',')}: revisa el número o el horario`;
+    }
     filas.push(fila);
   });
+  // Un mismo día dos veces: una de las dos filas tiene el número mal leído.
+  const cuenta = {};
+  filas.forEach(f => { cuenta[f.fecha] = (cuenta[f.fecha] || 0) + 1; });
+  filas.forEach(f => { if (cuenta[f.fecha] > 1) f.aviso = `El ${f.num} aparece ${cuenta[f.fecha]} veces: revisa cuál es cuál`; });
   return filas;
 }
 
@@ -4451,8 +4508,568 @@ async function plMasivoGuardar(){
   }catch(e){ toast('Error al guardar: '+e.message,'#dc2626'); }
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// AJUSTAR LA FOTO ANTES DE LEERLA
+//
+// Una foto de planilla sacada al vuelo trae la mesa, el borde de la hoja
+// y a veces sale de costado. Recortando solo la tabla y enderezándola, el
+// lector acierta bastante más. (Recortador recuperado de sep-2026.)
+//
+// La rotación se "hornea" en un canvas apenas se aplica (_plBase), así el
+// recorte siempre es un rectángulo simple sobre esa imagen: sin eso hay
+// que arrastrar matrices de rotación por todo el cálculo y es donde estos
+// recortadores se equivocan.
+// ══════════════════════════════════════════════════════════════════════
+let _plBase = null;   // canvas con la imagen ya rotada (resolución de trabajo)
+let _plBox = null;    // recorte en coordenadas de _plBase {x,y,w,h}
+const PL_TRABAJO = 2200;  // lado máximo con el que se trabaja
+
+function plArchivoElegido(inp){
+  const f = inp.files && inp.files[0];
+  inp.value = '';                       // permite volver a elegir el mismo archivo
+  if (!f) return;
+  if (!/^image\//.test(f.type)) { toast('Eso no es una imagen', '#dc2626'); return; }
+  const fr = new FileReader();
+  fr.onerror = () => toast('No se pudo abrir el archivo', '#dc2626');
+  fr.onload = () => {
+    const img = new Image();
+    img.onerror = () => toast('El archivo no es una imagen válida', '#dc2626');
+    img.onload = () => {
+      const e = Math.min(1, PL_TRABAJO / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * e); c.height = Math.round(img.height * e);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      _plBase = c;
+      _plBox = { x:0, y:0, w:c.width, h:c.height };
+      plPintarRecorte();
+    };
+    img.src = fr.result;
+  };
+  fr.readAsDataURL(f);
+}
+
+function plPintarRecorte(){
+  const cont = document.getElementById('plRecorte');
+  if (!cont || !_plBase) return;
+  cont.style.display = '';
+  cont.innerHTML = `
+    <div class="text-xs text-slate-400 font-semibold mb-1">Ajusta el recorte</div>
+    <p class="text-[11px] text-slate-500 mb-2">Arrastra las esquinas para dejar solo la tabla (el día y el horario). Cuanto menos sobre, mejor lee.</p>
+    <div style="text-align:center;background:#0b1220;border-radius:10px;padding:6px 0;">
+      <div id="plLienzoWrap" style="position:relative;display:inline-block;touch-action:none;user-select:none;line-height:0;overflow:hidden;">
+        <canvas id="plLienzo" style="display:block;"></canvas>
+        <div id="plCaja" style="position:absolute;border:2px solid #38bdf8;box-shadow:0 0 0 9999px rgba(0,0,0,0.55);cursor:move;">
+          ${['nw','ne','sw','se'].map(p => `<div data-h="${p}" style="position:absolute;width:28px;height:28px;background:#38bdf8;border:2px solid #0b1220;border-radius:50%;
+             ${p[0]==='n'?'top:0;':'bottom:0;'}${p[1]==='w'?'left:0;':'right:0;'}touch-action:none;"></div>`).join('')}
+        </div>
+      </div>
+    </div>
+    <div class="flex gap-2 mt-2">
+      <button type="button" onclick="plRotar()" class="btn-ghost text-sm" style="flex:1">↻ Rotar</button>
+      <button type="button" onclick="plRecorteTodo()" class="btn-ghost text-sm" style="flex:1">⤢ Todo</button>
+      <button type="button" onclick="plCancelarRecorte()" class="btn-ghost text-sm" style="flex:1">✕ Quitar</button>
+    </div>
+    <button type="button" onclick="plConfirmarRecorte()" class="btn-primary w-full mt-2">✓ Leer esta zona</button>`;
+  plDibujar();
+  plEnganchar();
+  // La primera medición se hace con el bloque recién insertado y el navegador
+  // todavía puede dar un alto de ventana equivocado (pasa en el teléfono con
+  // la barra de direcciones). Se reajusta una vez que el layout se asentó.
+  requestAnimationFrame(() => requestAnimationFrame(plAjustarLienzo));
+}
+
+function plDibujar(){
+  const cv = document.getElementById('plLienzo'); if (!cv || !_plBase) return;
+  cv.width = _plBase.width; cv.height = _plBase.height;
+  cv.getContext('2d').drawImage(_plBase, 0, 0);
+  plAjustarLienzo();
+}
+// El lienzo tiene que entrar ENTERO en la pantalla, no solo a lo ancho: una
+// planilla del mes es muy alta y, mostrada al 100% del ancho, las asas de
+// abajo quedaban fuera de la pantalla y no había forma de agarrarlas en el
+// teléfono. Se escala por el lado que más apriete y se recalcula al girar.
+function plAjustarLienzo(){
+  const cv = document.getElementById('plLienzo'); if (!cv || !_plBase) return;
+  const wrap = cv.parentElement.parentElement;
+  const dispW = Math.max(120, (wrap.clientWidth || 320) - 12);
+  // visualViewport es el alto REAL visible en el teléfono: window.innerHeight
+  // miente mientras la barra de direcciones aparece o se esconde.
+  const altoVis = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 640;
+  const dispH = Math.max(180, Math.round(altoVis * 0.52));
+  const k = Math.min(dispW / _plBase.width, dispH / _plBase.height);
+  cv.style.width  = Math.round(_plBase.width  * k) + 'px';
+  cv.style.height = Math.round(_plBase.height * k) + 'px';
+  plSituarCaja();
+}
+// De coordenadas de _plBase a píxeles en pantalla.
+function plEscala(){
+  const cv = document.getElementById('plLienzo');
+  return cv && cv.width ? cv.getBoundingClientRect().width / cv.width : 1;
+}
+function plSituarCaja(){
+  const caja = document.getElementById('plCaja'); if (!caja || !_plBox) return;
+  const k = plEscala();
+  caja.style.left = (_plBox.x * k) + 'px';   caja.style.top    = (_plBox.y * k) + 'px';
+  caja.style.width = (_plBox.w * k) + 'px';  caja.style.height = (_plBox.h * k) + 'px';
+}
+
+let _plOff = null;   // para soltar los listeners de la foto anterior
+
+function plEnganchar(){
+  const caja = document.getElementById('plCaja');
+  if (!caja) return;
+  // Elegir una segunda foto vuelve a llamar acá: sin esto los listeners de
+  // window se van apilando, uno por cada foto abierta en la sesión.
+  if (_plOff) { _plOff(); _plOff = null; }
+  let modo = null, ini = null;
+  const MIN = 40;  // el recorte no puede quedar más chico que esto (en px de _plBase)
+
+  const abajo = ev => {
+    const h = ev.target.getAttribute && ev.target.getAttribute('data-h');
+    modo = h || 'mover';
+    ini = { px: ev.clientX, py: ev.clientY, box: Object.assign({}, _plBox) };
+    ev.target.setPointerCapture && ev.target.setPointerCapture(ev.pointerId);
+    ev.preventDefault(); ev.stopPropagation();
+  };
+  const mover = ev => {
+    if (!modo || !ini) return;
+    const k = plEscala() || 1;
+    const dx = (ev.clientX - ini.px) / k, dy = (ev.clientY - ini.py) / k;
+    const b = Object.assign({}, ini.box), W = _plBase.width, H = _plBase.height;
+    if (modo === 'mover') {
+      b.x = Math.max(0, Math.min(W - b.w, b.x + dx));
+      b.y = Math.max(0, Math.min(H - b.h, b.y + dy));
+    } else {
+      // Cada esquina mueve su lado; los topes evitan que se dé vuelta o se salga.
+      if (modo[1] === 'w') { const nx = Math.max(0, Math.min(b.x + b.w - MIN, b.x + dx)); b.w += b.x - nx; b.x = nx; }
+      else                 { b.w = Math.max(MIN, Math.min(W - b.x, b.w + dx)); }
+      if (modo[0] === 'n') { const ny = Math.max(0, Math.min(b.y + b.h - MIN, b.y + dy)); b.h += b.y - ny; b.y = ny; }
+      else                 { b.h = Math.max(MIN, Math.min(H - b.y, b.h + dy)); }
+    }
+    _plBox = b; plSituarCaja();
+    ev.preventDefault();
+  };
+  const arriba = () => { modo = null; ini = null; };
+
+  caja.addEventListener('pointerdown', abajo);
+  caja.querySelectorAll('[data-h]').forEach(h => h.addEventListener('pointerdown', abajo));
+  window.addEventListener('pointermove', mover);
+  window.addEventListener('pointerup', arriba);
+  window.addEventListener('pointercancel', arriba);
+  // Si gira el teléfono cambian las medidas del lienzo y la caja quedaría corrida.
+  window.addEventListener('resize', plAjustarLienzo);
+  _plOff = () => {
+    window.removeEventListener('pointermove', mover);
+    window.removeEventListener('pointerup', arriba);
+    window.removeEventListener('pointercancel', arriba);
+    window.removeEventListener('resize', plAjustarLienzo);
+  };
+}
+
+function plRotar(){
+  if (!_plBase) return;
+  const c = document.createElement('canvas');
+  c.width = _plBase.height; c.height = _plBase.width;
+  const g = c.getContext('2d');
+  g.translate(c.width / 2, c.height / 2);
+  g.rotate(Math.PI / 2);
+  g.drawImage(_plBase, -_plBase.width / 2, -_plBase.height / 2);
+  _plBase = c;
+  _plBox = { x:0, y:0, w:c.width, h:c.height };   // rotar reinicia el recorte
+  plDibujar();
+}
+function plRecorteTodo(){ if (_plBase) { _plBox = { x:0, y:0, w:_plBase.width, h:_plBase.height }; plSituarCaja(); } }
+function plCancelarRecorte(){
+  if (_plOff) { _plOff(); _plOff = null; }
+  _plBase = null; _plBox = null;
+  const c = document.getElementById('plRecorte'); if (c) { c.style.display = 'none'; c.innerHTML = ''; }
+}
+
+function plConfirmarRecorte(){
+  if (!_plBase || !_plBox) return;
+  const b = _plBox;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(b.w)); c.height = Math.max(1, Math.round(b.h));
+  c.getContext('2d').drawImage(_plBase, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
+  plLeerFoto(c);
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// FOTO → TEXTO, GRATIS, EN EL MISMO TELÉFONO (Tesseract.js)
+//
+// Sin cuentas ni claves: la librería y el idioma español se descargan del
+// CDN la primera vez (unos MB) y después quedan en el caché del navegador.
+//
+// En sep-2026 este lector se descartó porque, con la foto real, leía
+// 04:30 como 04:40 y perdía las filas grises. Ahora va con cuatro redes:
+//   1. La imagen se prepara: gris, contraste y umbral ADAPTATIVO (por
+//      zona), que rescata la letra gris clara sin quemar el resto.
+//   2. El texto se limpia con lo que sabemos de la planilla: O→0 y l→1
+//      dentro de horas y números, nombres de día y LIBRE/LXF parecidos.
+//   3. Un horario que no calza con ningún turno, pero está a UN dígito de
+//      uno solo, se propone marcado en amarillo («se leyó 04:40, ¿es
+//      20:30-04:30?») — nunca en silencio. Y si las horas escritas no
+//      calzan con lo que dura el horario, también se marca.
+//   4. Se avisan los días del mes que no aparecieron.
+// El texto leído queda en el cuadro para corregirlo a mano, y nada se
+// guarda sin pasar por la revisión de siempre.
+// ══════════════════════════════════════════════════════════════════════
+const PL_TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+let _plTessCarga = null, _plTessWorker = null, _plDeFoto = false, _plTessProgreso = null;
+
+function plCargarTesseract(){
+  if (window.Tesseract) return Promise.resolve();
+  if (!_plTessCarga) _plTessCarga = new Promise((ok, mal) => {
+    const s = document.createElement('script');
+    s.src = PL_TESS_URL; s.async = true;
+    s.onload = ok;
+    s.onerror = () => { _plTessCarga = null; mal(new Error('__SIN_LECTOR__')); };
+    document.head.appendChild(s);
+  });
+  return _plTessCarga;
+}
+async function plWorker(){
+  if (_plTessWorker) return _plTessWorker;
+  await plCargarTesseract();
+  _plTessWorker = await Tesseract.createWorker('spa', 1, {
+    logger: m => { if (_plTessProgreso) _plTessProgreso(m); }
+  });
+  await _plTessWorker.setParameters({
+    tessedit_pageseg_mode: '6',          // un bloque de texto uniforme: filas parejas
+    preserve_interword_spaces: '1',
+  });
+  return _plTessWorker;
+}
+
+// Prepara la foto para el lector. Devuelve { canvas, bandas }:
+//   · enderezada (se busca el ángulo en que las filas quedan más parejas),
+//   · en blanco y negro con umbral ADAPTATIVO (Bradley): cada píxel se
+//     compara con su vecindario, así la letra gris clara y las sombras no
+//     se pierden como con un umbral único,
+//   · SIN las líneas de la tabla: el lector las confunde con letras,
+//   · y con las bandas de cada fila (entre línea y línea), para leer los
+//     días de a uno en modo «una línea», mucho más preciso que la página.
+function plPrepararImagen(src){
+  // Tesseract lee mejor con letra de unos 30-45px: se agranda lo chico.
+  const k = Math.max(1, Math.min(3, 1800 / src.width));
+  let W = Math.round(src.width * k), H = Math.round(src.height * k);
+  let c = document.createElement('canvas'); c.width = W; c.height = H;
+  let g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, 0, 0, W, H);
+
+  // 1) Enderezar: ángulo con el perfil de filas más «picudo».
+  const ang = plAnguloInclinacion(c);
+  if (Math.abs(ang) > 0.15) {
+    const r = ang * Math.PI / 180;
+    const c2 = document.createElement('canvas'); c2.width = W; c2.height = H;
+    const g2 = c2.getContext('2d', { willReadFrequently: true });
+    g2.fillStyle = '#fff'; g2.fillRect(0, 0, W, H);
+    g2.translate(W / 2, H / 2); g2.rotate(-r); g2.drawImage(c, -W / 2, -H / 2);
+    c = c2; g = g2;
+  }
+
+  // 2) Gris normalizado + umbral adaptativo.
+  const img = g.getImageData(0, 0, W, H), d = img.data;
+  const gris = new Float64Array(W * H);
+  let min = 255, max = 0;
+  for (let i = 0, q = 0; q < W * H; i += 4, q++) {
+    const v = 0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2];
+    gris[q] = v; if (v < min) min = v; if (v > max) max = v;
+  }
+  const rango = Math.max(1, max - min);
+  const integ = new Float64Array((W + 1) * (H + 1));
+  for (let y = 1; y <= H; y++) {
+    let fila = 0;
+    for (let x = 1; x <= W; x++) {
+      const v = (gris[(y-1) * W + (x-1)] - min) * 255 / rango;
+      gris[(y-1) * W + (x-1)] = v;
+      fila += v;
+      integ[y * (W + 1) + x] = integ[(y-1) * (W + 1) + x] + fila;
+    }
+  }
+  // Cada píxel se divide por el promedio de su vecindario: el fondo queda
+  // parejo en blanco aunque la foto tenga sombra, y la letra conserva su
+  // forma (no se engorda como con un blanco y negro duro). `razon` cerca
+  // de 1 es papel; más abajo, tinta. Lo que se le entrega al lector es esta
+  // versión en grises; el blanco y negro (`neg`) solo sirve para medir.
+  const neg = new Uint8Array(W * H);     // 1 = tinta
+  const razon = new Float32Array(W * H);
+  const rad = Math.max(8, Math.round(W / 32));
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - rad), y1 = Math.min(H, y + rad + 1);
+    for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - rad), x1 = Math.min(W, x + rad + 1);
+      const n = (x1 - x0) * (y1 - y0);
+      const media = (integ[y1 * (W + 1) + x1] - integ[y0 * (W + 1) + x1] - integ[y1 * (W + 1) + x0] + integ[y0 * (W + 1) + x0]) / n;
+      const r = gris[y * W + x] / Math.max(1, media);
+      razon[y * W + x] = r;
+      neg[y * W + x] = r < 0.85 ? 1 : 0;
+    }
+  }
+
+  // 3) Líneas de la tabla. Una línea es LARGA y DELGADA: a unos píxeles
+  //    por encima y por debajo hay papel blanco. Así no se confunde con una
+  //    palabra borrosa (larga, pero gruesa). Se toleran cortes chicos: en
+  //    una foto chica o torcida la línea fina llega en pedacitos.
+  const corte = Math.max(4, Math.round(W / 200));       // hueco que se salta
+  const lejos = Math.max(8, Math.round(W / 130));       // distancia para mirar "arriba/abajo"
+  const tinta = (x, y) => (x >= 0 && x < W && y >= 0 && y < H) ? neg[y * W + x] : 0;
+  // Tramos de una fila (o columna) con cortes chicos permitidos.
+  const tramos = (largo, en) => { const out = []; let ini = -1, ult = -1;
+    for (let k2 = 0; k2 < largo; k2++) { if (en(k2)) { if (ini < 0) ini = k2; ult = k2; }
+      else if (ini >= 0 && k2 - ult > corte) { out.push([ini, ult]); ini = -1; } }
+    if (ini >= 0) out.push([ini, ult]); return out; };
+  const delgada = (desde, hasta, en) => { let a = 0, b = 0, n = 0;
+    for (let k2 = desde; k2 <= hasta; k2 += 2) { n++; a += en(k2, -lejos); b += en(k2, lejos); }
+    return n && a / n < 0.35 && b / n < 0.35; };
+  // Verticales: tramos más altos que el 6% de la foto.
+  const largoV = Math.max(60, Math.round(H * 0.06));
+  const borrarV = [];
+  for (let x = 0; x < W; x++)
+    tramos(H, y => neg[y * W + x]).forEach(([a, b]) => {
+      if (b - a + 1 >= largoV && delgada(a, b, (y, d) => tinta(x + d, y))) borrarV.push([x, a, b]);
+    });
+  // Horizontales: tramos de más de un cuarto del ancho.
+  const largoH = Math.round(W * 0.25);
+  const lineasY = [], borrarH = [];
+  for (let y = 0; y < H; y++) {
+    let es = false;
+    tramos(W, x => neg[y * W + x]).forEach(([a, b]) => {
+      if (b - a + 1 >= largoH && delgada(a, b, (x, d) => tinta(x, y + d))) { es = true; borrarH.push([y, a, b]); }
+    });
+    if (es) lineasY.push(y);
+  }
+  // Se borran al final (borrar mientras se mide alteraría las otras medidas),
+  // con 2px de margen para no dejar restos que se lean como «|» o «_».
+  const m2 = Math.max(2, Math.round(W / 600));
+  borrarV.forEach(([x, a, b]) => { for (let y = a; y <= b; y++) for (let d = -m2; d <= m2; d++) if (x + d >= 0 && x + d < W) { neg[y * W + x + d] = 0; razon[y * W + x + d] = 1; } });
+  borrarH.forEach(([y, a, b]) => { for (let x = a; x <= b; x++) for (let d = -m2; d <= m2; d++) if (y + d >= 0 && y + d < H) { neg[(y + d) * W + x] = 0; razon[(y + d) * W + x] = 1; } });
+  // Bandas de fila entre líneas horizontales (agrupando las contiguas).
+  const cortes = [];
+  lineasY.forEach(y => { if (!cortes.length || y - cortes[cortes.length - 1].fin > 3) cortes.push({ ini: y, fin: y }); else cortes[cortes.length - 1].fin = y; });
+  let bandas = [];
+  for (let i = 0; i + 1 < cortes.length; i++) {
+    const top = cortes[i].fin + 3, bot = cortes[i + 1].ini - 3;
+    if (bot - top >= 12) bandas.push({ top, alto: bot - top + 1 });
+  }
+  const altoFila = bandas.length ? bandas.map(b => b.alto).sort((a, b) => a - b)[Math.floor(bandas.length / 2)] : 0;
+  // Bandas raras (mucho más altas o bajas: el título, el pie) no son días.
+  if (altoFila) bandas = bandas.filter(b => b.alto <= altoFila * 1.8 && b.alto >= altoFila * 0.5);
+  // Renglones por los espacios en blanco entre uno y otro, contando SOLO
+  // la tinta de trazos cortos (letras): un resto de línea que no se alcanzó
+  // a borrar es un tramo largo y no cuenta. Sirve para planillas sin líneas
+  // y para cuando las líneas salieron borrosas o a pedazos. Se usa la
+  // separación (por líneas o por renglones) que encuentre más filas.
+  {
+    const corto = Math.max(20, Math.round(W * 0.06));
+    const perfil = new Uint32Array(H);
+    for (let y = 0; y < H; y++) {
+      let s = 0, run = 0;
+      for (let x = 0; x <= W; x++) {
+        if (x < W && neg[y * W + x]) { run++; continue; }
+        if (run && run < corto) s += run;
+        run = 0;
+      }
+      perfil[y] = s;
+    }
+    const umbral = Math.max(3, Math.round(W * 0.006));
+    const renglones = []; let ini = -1;
+    for (let y = 0; y <= H; y++) {
+      const hay = y < H && perfil[y] > umbral;
+      if (hay && ini < 0) ini = y;
+      if (!hay && ini >= 0) { if (y - ini >= 8) renglones.push({ ini, fin: y - 1 }); ini = -1; }
+    }
+    if (renglones.length >= 5) {
+      const med = renglones.map(r => r.fin - r.ini + 1).sort((a, b) => a - b)[Math.floor(renglones.length / 2)];
+      const porRenglon = renglones.filter(r => (r.fin - r.ini + 1) >= med * 0.5 && (r.fin - r.ini + 1) <= med * 1.8)
+        .map(r => { const m = Math.round(med * 0.25); const top = Math.max(0, r.ini - m); return { top, alto: Math.min(H - 1, r.fin + m) - top + 1 }; });
+      if (porRenglon.length > bandas.length) bandas = porRenglon;
+    }
+  }
+  // Salida en grises: papel (razón ≥ 0,92) blanco, tinta oscura con sus bordes suaves.
+  for (let q = 0, i = 0; q < W * H; q++, i += 4) {
+    const r = razon[q];
+    const v = r >= 0.92 ? 255 : Math.max(0, Math.min(255, Math.round((r - 0.4) / 0.52 * 255)));
+    d[i] = d[i+1] = d[i+2] = v; d[i+3] = 255;
+  }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.putImageData(img, 0, 0);
+  return { canvas: c, bandas };
+}
+
+// Ángulo de inclinación (grados): el que deja las filas de texto más
+// marcadas en el perfil horizontal. Se mide en una copia chica.
+function plAnguloInclinacion(src){
+  const k = Math.min(1, 600 / src.width);
+  const w = Math.max(1, Math.round(src.width * k)), h = Math.max(1, Math.round(src.height * k));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  let mejor = 0, puntaje = -1;
+  for (let a = -5; a <= 5.001; a += 0.25) {
+    g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    g.translate(w / 2, h / 2); g.rotate(-a * Math.PI / 180); g.drawImage(src, -w / 2, -h / 2, w, h);
+    const d = g.getImageData(0, 0, w, h).data;
+    let s = 0, prev = 0;
+    for (let y = 0; y < h; y++) {
+      let fila = 0;
+      for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; if (d[i] + d[i+1] + d[i+2] < 360) fila++; }
+      if (y) s += (fila - prev) * (fila - prev);
+      prev = fila;
+    }
+    if (s > puntaje) { puntaje = s; mejor = a; }
+  }
+  return mejor;
+}
+
+// Arreglos típicos del lector, usando lo que se sabe del formato.
+function plDistancia(a, b){
+  const m = a.length, n = b.length, dp = Array.from({ length: m + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++)
+    dp[i][j] = Math.min(dp[i-1][j] + 1, dp[i][j-1] + 1, dp[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return dp[m][n];
+}
+function plLimpiarOCR(texto, anio, mes){
+  const DIG = s => s.replace(/[Oo]/g, '0').replace(/[lI|!]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2');
+  const DIAS_RX = '(Lunes|Martes|Miércoles|Jueves|Viernes|Sábado|Domingo)';
+  // El número de cada día se elige con el DÍA DE LA SEMANA, que es lo más
+  // confiable de la fila: con el mes y el año, «Martes» en diciembre de 2026
+  // solo puede ser 1, 8, 15, 22 o 29. Entre lo que se leyó al comienzo
+  // («17 5 Hrs» puede ser 1 o 17) se toma lo que calza. Recién si nada
+  // calza se usa el orden (viene después del anterior), y si tampoco, se
+  // deja lo leído y la revisión lo marca.
+  const calza = (n, diaIdx, previo) => {
+    if (!(n >= 1 && n <= 31) || diaIdx < 0 || !anio || !mes) return false;
+    const enMes = new Date(anio, mes - 1, n);
+    if (enMes.getMonth() === mes - 1 && enMes.getDay() === diaIdx) return true;
+    // Los primeros días del mes siguiente, al final de la planilla.
+    if (previo >= 27 && n <= 3) { const sig = new Date(anio, mes, n); return sig.getDay() === diaIdx; }
+    return false;
+  };
+  let previo = 0, diaPrevio = -1;
+  return String(texto || '').split(/\r?\n/).map(linea => {
+    // Basura de bordes y restos de líneas: | [ ] { } _ ¡ ! comillas, rayas al comienzo.
+    let l = linea.replace(/[|\[\]{}_"“”'`´~¡!]+/g, ' ').replace(/\s+/g, ' ').trim();
+    l = l.replace(/^[^A-Za-zÁÉÍÓÚáéíóú0-9]+/, '');
+    // Una o dos letras sueltas antes del día son restos del borde: «i Lunes».
+    l = l.replace(/^[A-Za-z0-9]{1,2}\s+(?=[A-Za-zÁÉÍÓÚáéíóú]{4,})/, '');
+    if (!l) return '';
+    // Día de la semana parecido («Juevcs», «Sabado», «Mares») → el correcto.
+    l = l.replace(/^([A-Za-zÁÉÍÓÚáéíóú]{4,10})(?=[^A-Za-zÁÉÍÓÚáéíóú]|$)/, (w) => {
+      const n = plNorm(w); let mejor = null, dist = 9;
+      PL_DIAS.forEach(dia => { const k = plDistancia(n, plNorm(dia)); if (k < dist) { dist = k; mejor = dia; } });
+      return (mejor && dist <= 2) ? mejor : w;
+    });
+    const md = l.match(new RegExp('^' + DIAS_RX + '(.*)$'));
+    if (md) {
+      const diaIdx = PL_DIAS.indexOf(md[1]);
+      // Entre el día y el número solo puede haber separadores: «Lunes — 14».
+      let resto = md[2].replace(/^[\s\-—–:;.,]+/, '');
+      // Un «1:» o «l.» delante suele ser el borde de la celda.
+      const sinBorde = resto.replace(/^[1lI][:;.]\s*(?=[0-9OolISBZ])/, '');
+      // Candidatos: los dígitos del comienzo, de a dos y de a uno.
+      const cands = [];
+      [resto, sinBorde].forEach(src => {
+        const mm = src.match(/^([0-9OolISBZ]{1,3})/); if (!mm) return;
+        const dg = DIG(mm[1]);
+        if (dg.length >= 2) cands.push({ n: parseInt(dg.slice(0, 2), 10), tras: src.slice(2) });
+        cands.push({ n: parseInt(dg.slice(0, 1), 10), tras: src.slice(1) });
+      });
+      const esperado = previo >= 28 ? [previo + 1, 1] : (previo ? [previo + 1] : []);
+      let elegido = cands.find(c => esperado.includes(c.n) && calza(c.n, diaIdx, previo))
+                 || cands.find(c => calza(c.n, diaIdx, previo) && String(c.n).length === 2)
+                 || cands.find(c => calza(c.n, diaIdx, previo));
+      // Nada de lo leído calza: si el día de la semana sigue al anterior,
+      // el número es el que sigue (y tiene que calzar con el calendario).
+      if (!elegido && previo && diaPrevio >= 0 && diaIdx === (diaPrevio + 1) % 7) {
+        const sig = esperado.find(n => calza(n, diaIdx, previo));
+        if (sig) elegido = { n: sig, tras: cands.length ? cands[0].tras : resto };
+      }
+      if (!elegido && cands.length) elegido = cands[0];        // la revisión lo va a marcar
+      if (elegido) {
+        // «7 5 Hrs» que quedó suelto tras sacar el número: es 7,5.
+        const tras = elegido.tras.replace(/^[\s\-—–:;.,]+/, '').replace(/^([1-9])\s([05])\s*(?=H)/, '$1,$2 ');
+        previo = elegido.n; diaPrevio = diaIdx;
+        l = md[1] + ' ' + elegido.n + ' ' + tras;
+      } else diaPrevio = -1;
+    }
+    // «Hrs» pegado a lo que tiene alrededor: «75Hrs2030» → «75 Hrs 2030».
+    l = l.replace(/\s*\bH[rn][s5]?\.?(?=\s|\d|$)/gi, ' Hrs ').replace(/(\d)H[rn][s5]?\.?/gi, '$1 Hrs ');
+    // «75 Hrs» sin la coma → 7,5 (un turno no dura 75 horas).
+    l = l.replace(/\b([1-9])([05]) Hrs/g, '$1,$2 Hrs').replace(/\b([1-9]) ([05]) Hrs/g, '$1,$2 Hrs');
+    // Horas: «2O:3O», «04.3O», «04;30», «04 :30» → 20:30, 04:30, 04:30.
+    l = l.replace(/([0-9OolISBZ]{1,2})\s?[:.;,]\s?([0-9OolISBZ]{2})(?![0-9])/g, (m0, h, mi) => {
+      const hh = DIG(h), mm = DIG(mi);
+      return (/^\d{1,2}$/.test(hh) && /^\d{2}$/.test(mm) && +hh < 24 && +mm < 60) ? hh + ':' + mm : m0;
+    });
+    // Rango con horas pegadas o con signos de más: «18:30: a0230», «1830 a 02:30».
+    l = l.replace(/(?<![\d,.])(\d{1,2})[:\s]?(\d{2}):?\s*(a|-|–)\s*(\d{1,2})[:\s]?(\d{2})(?!\d)/g, (m0, h1, m1, sep, h2, m2) =>
+      (+h1 < 24 && +m1 < 60 && +h2 < 24 && +m2 < 60) ? `${h1.padStart(2, '0')}:${m1} a ${h2.padStart(2, '0')}:${m2}` : m0);
+    // «7,5Hrs» pegado → «7,5 Hrs» ; «Hr5», «Hrs.», «hrs» → Hrs.
+    l = l.replace(/(\d[.,]\d)\s*(?=H)/g, '$1 ');
+    l = l.replace(/\bH[rn][s5]?\b\.?/gi, 'Hrs');
+    // LIBRE / LXF / VACAC con letras confundidas.
+    l = l.replace(/\b[L1I][I1lí][B8][R][E3]\b/gi, 'LIBRE').replace(/\bL\s?X\s?[FE]\b/gi, 'LXF').replace(/\bV[A4]C[A4]C\w*/gi, 'VACAC');
+    return l.replace(/\s+/g, ' ').trim();
+  }).filter(Boolean).join('\n');
+}
+
+async function plLeerFoto(canvas){
+  const cont = document.getElementById('plResultado');
+  const estado = (txt) => { cont.innerHTML = `<div class="card p-3 text-sm text-slate-300">⏳ ${txt}</div>`; };
+  estado('Preparando el lector… (la primera vez descarga unos MB)');
+  _plTessProgreso = (m) => {
+    if (m.status === 'recognizing text') estado('Leyendo la foto… ' + Math.round((m.progress || 0) * 100) + '%');
+    else if (/load|initializ/i.test(m.status || '')) estado('Preparando el lector… ' + Math.round((m.progress || 0) * 100) + '%');
+  };
+  try {
+    const w = await plWorker();
+    estado('Enderezando y limpiando la foto…');
+    await new Promise(r => setTimeout(r, 30));          // que alcance a pintarse el aviso
+    const { canvas: prep, bandas } = plPrepararImagen(canvas);
+    let crudo = '';
+    if (bandas.length >= 5) {
+      // Tabla con líneas: cada día por separado, en modo «una línea».
+      await w.setParameters({ tessedit_pageseg_mode: '7' });
+      const lineas = [];
+      for (let i = 0; i < bandas.length; i++) {
+        estado(`Leyendo la foto… día ${i + 1} de ${bandas.length}`);
+        // Cada fila se recorta en su propia imagen con margen blanco: la
+        // opción «rectangle» del lector sobre la imagen entera lee mucho peor.
+        const b = bandas[i], m = Math.round(b.alto * 0.3);
+        const fila = document.createElement('canvas'); fila.width = prep.width + 2 * m; fila.height = b.alto + 2 * m;
+        const gf = fila.getContext('2d'); gf.fillStyle = '#fff'; gf.fillRect(0, 0, fila.width, fila.height);
+        gf.drawImage(prep, 0, b.top, prep.width, b.alto, m, m, prep.width, b.alto);
+        const { data } = await w.recognize(fila);
+        lineas.push((data && data.text || '').replace(/\s+/g, ' ').trim());
+      }
+      crudo = lineas.join('\n');
+    } else {
+      // Sin líneas de tabla: la página entera como un bloque de filas.
+      await w.setParameters({ tessedit_pageseg_mode: '6' });
+      _plTessProgreso = (m) => { if (m.status === 'recognizing text') estado('Leyendo la foto… ' + Math.round((m.progress || 0) * 100) + '%'); };
+      const { data } = await w.recognize(prep);
+      crudo = data && data.text || '';
+    }
+    const texto = plLimpiarOCR(crudo, parseInt(document.getElementById('plAnio').value, 10), parseInt(document.getElementById('plMes').value, 10));
+    if (!texto.trim()) throw new Error('No se reconoció ninguna fila en la foto');
+    const ta = document.getElementById('plTexto'); if (ta) ta.value = texto;
+    _plDeFoto = true;
+    plProcesar(texto, { foto: true });
+  } catch (e) {
+    const msg = e.message === '__SIN_LECTOR__'
+      ? 'No se pudo descargar el lector de fotos. Revisa la conexión a internet e intenta de nuevo (solo la primera vez necesita descargarlo).'
+      : esc(e.message || String(e)) + '. Prueba con una foto más derecha y con más luz, recortando solo la tabla; o pega las filas como texto.';
+    cont.innerHTML = `<div class="card p-3 text-sm" style="border-color:#7f1d1d;background:#3f1212;">
+      <div class="font-bold text-red-300 mb-1">No se pudo leer la foto</div>
+      <div class="text-xs" style="color:#fecaca;line-height:1.5;">${msg}</div></div>`;
+  } finally { _plTessProgreso = null; }
+}
+
 function plModal(){
-  _plFilas = null;
+  _plFilas = null; _plBase = null; _plBox = null; _plDeFoto = false;   // que no quede la foto de una importación anterior
   const hoy = new Date();
   const optSoc = '<option value="">— elige un socio —</option>' +
     sociosMesas.map(s => `<option value="${s.id}"${s.id===supSocioSel?' selected':''}>${esc(s.nombre)} ${esc(s.apellido)}</option>`).join('');
@@ -4469,6 +5086,16 @@ function plModal(){
       <div style="width:100px"><label class="text-xs text-slate-400 font-semibold">Año</label>
         <input id="plAnio" type="number" class="fld mt-1" value="${hoy.getFullYear()}"></div>
     </div>
+
+    <label class="text-xs text-slate-400 font-semibold">Foto de la planilla</label>
+    <div class="flex gap-2 mt-1 mb-1">
+      <button type="button" onclick="document.getElementById('plFotoCam').click()" class="btn-ghost text-sm" style="flex:1">📷 Tomar foto</button>
+      <button type="button" onclick="document.getElementById('plFotoGal').click()" class="btn-ghost text-sm" style="flex:1">🖼️ Subir imagen</button>
+    </div>
+    <input type="file" id="plFotoCam" accept="image/*" capture="environment" style="display:none" onchange="plArchivoElegido(this)">
+    <input type="file" id="plFotoGal" accept="image/*" style="display:none" onchange="plArchivoElegido(this)">
+    <p class="text-[11px] text-slate-500 mb-3">Se lee en el mismo teléfono, gratis. Saca la foto <b>derecha y con buena luz</b>, solo de la columna del socio; después la recortas y queda escrita abajo para revisarla.</p>
+    <div id="plRecorte" class="mb-3" style="display:none"></div>
 
     <label class="text-xs text-slate-400 font-semibold">Filas de la planilla</label>
     <textarea id="plTexto" class="fld mt-1" rows="6" placeholder="Martes 1 LIBRE&#10;Jueves 3 7,5 Hrs 20:30 a 04:30&#10;Sábado 19 LXF (7,5)"></textarea>
@@ -4497,10 +5124,11 @@ function plModal(){
 function plProcesarTexto(){
   const t = (document.getElementById('plTexto').value || '').trim();
   if (!t) return toast('Escribe o pega las filas primero', '#dc2626');
-  plProcesar(t);
+  plProcesar(t, { foto: _plDeFoto });
 }
 
-function plProcesar(texto){
+function plProcesar(texto, opts){
+  const foto = !!(opts && opts.foto);
   const socio = document.getElementById('plSocio').value;
   const mes = parseInt(document.getElementById('plMes').value, 10);
   const anio = parseInt(document.getElementById('plAnio').value, 10);
@@ -4508,12 +5136,17 @@ function plProcesar(texto){
   if (!socio) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">Elige primero el socio.</div>'; return; }
   if (!mes || !anio) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">Falta el mes o el año.</div>'; return; }
 
-  const filas = plParsear(texto, anio, mes);
+  const filas = plParsear(texto, anio, mes, { foto });
   if (!filas.length) { cont.innerHTML = '<div class="text-red-400 text-sm mt-2">No reconocí ninguna fila. Cada línea debe tener el día y el horario.</div>'; return; }
   _plFilas = filas; _plSocio = socio; _plPeriodo = MESES[mes-1] + ' ' + anio;
 
   const conAviso = filas.filter(f => f.aviso).length;
   const listas   = filas.filter(f => f.turno_id).length;
+  // Días del mes que no aparecieron: la cámara puede saltarse una fila
+  // entera y, sin este aviso, ese día quedaría con su turno viejo.
+  const diasMes = new Date(anio, mes, 0).getDate();
+  const vistos = new Set(filas.filter(f => !f.otroMes).map(f => f.num));
+  const faltan = []; for (let n = 1; n <= diasMes; n++) if (!vistos.has(n)) faltan.push(n);
   const optTurno = t => turnos.map(x =>
     `<option value="${x.id}"${x.id===t?' selected':''}>${esc(x.nombre)}</option>`).join('');
 
@@ -4522,6 +5155,10 @@ function plProcesar(texto){
       📋 <b>${filas.length}</b> día(s) leídos · <b class="text-emerald-400">${listas}</b> con turno
       ${conAviso ? ` · <b class="text-amber-400">${conAviso}</b> por revisar` : ''}
     </div>
+    ${foto ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#1e40af;background:#172554;color:#bfdbfe;">
+      📷 Leído desde una foto: <b>compara cada día con el papel</b> antes de guardar. Si algo salió mal, corrígelo en el cuadro de texto de arriba y toca «Leer las filas».</div>` : ''}
+    ${faltan.length ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#7f1d1d;background:#3f1212;color:#fecaca;">
+      ⚠️ ${faltan.length === 1 ? 'Falta el día' : 'Faltan los días'} <b>${faltan.join(', ')}</b> de ${MESES[mes-1]}: no ${faltan.length === 1 ? 'se leyó' : 'se leyeron'}. Agrégalos en el cuadro de texto (o cárgalos después en el calendario).</div>` : ''}
     ${conAviso ? `<div class="card p-2 mb-2 text-[11px]" style="border-color:#854d0e;background:#3f2d0a;color:#fde68a;">
       Revisa las filas marcadas antes de guardar. Podés corregir el turno en la lista de cada día.</div>` : ''}
     <div class="space-y-1 mb-3" style="max-height:46vh;overflow-y:auto;">
@@ -4552,8 +5189,13 @@ async function plGuardar(){
   });
   if (!rows.length) return toast('No hay días para guardar', '#dc2626');
   const s = sociosMesas.find(x => x.id === _plSocio);
+  // Los días marcados que se van a guardar igual: se recuerdan en la
+  // confirmación, porque con la cámara son los que pueden venir mal.
+  const dudosos = _plFilas.filter((f, i) => f.aviso && (document.getElementById('plT' + i) || {}).value);
+  const avisoDudosos = dudosos.length
+    ? `⚠️ ${dudosos.length} de esos día(s) estaban marcados para revisar (${dudosos.map(f => f.num).join(', ')}). ¿Los comparaste con el papel?\n\n` : '';
   if (!confirm(`Se van a cargar ${rows.length} día(s) de ${_plPeriodo} para ${s ? s.nombre + ' ' + s.apellido : 'el socio'}.\n\n`
-    + 'Los días que ya tengan turno se reemplazan.\n\n¿Confirmar?')) return;
+    + avisoDudosos + 'Los días que ya tengan turno se reemplazan.\n\n¿Confirmar?')) return;
   toast('Guardando…');
   try {
     for (let j = 0; j < rows.length; j += 200) {
@@ -4633,7 +5275,9 @@ const GUIA = [
 
   { id:'sup-importar', para:'super', icono:'📸', titulo:'Cargar la planilla del mes',
     cuerpo:`<p>En vez de poner turno por turno, puedes cargar la planilla que ya tienes hecha. Hay dos botones:</p>
-      <p><b>📸 Importar planilla de un socio</b> — le sacas una foto a su columna, o pegas las filas como texto.</p>
+      <p><b>📸 Importar planilla de un socio</b> — le sacas una foto a su columna (📷 Tomar foto o 🖼️ Subir imagen), o pegas las filas como texto.</p>
+      <p><b>La foto se lee gratis en el mismo teléfono</b> (la primera vez descarga el lector, unos MB). Para que lea bien: <b>derecha, con buena luz, sin sombra</b>, y recorta solo la tabla. Lo leído queda escrito en el cuadro: si algo salió mal, lo corriges ahí y tocas «Leer las filas».</p>
+      <p>La foto puede confundir un número, así que la app <b>marca en naranja</b> lo dudoso: un horario que no calza con ningún turno (si se parece a uno solo, te lo propone), horas que no calzan con el horario, un día que no corresponde al día de la semana, o que se repite. Y te avisa qué días <b>faltaron</b>. <b>Compara siempre con el papel</b> antes de guardar.</p>
       <p><b>📥 Importar planilla de TODOS</b> — pegas la planilla completa de una vez. El truco es poner <b>el nombre del socio en una línea sola</b> antes de sus días:</p>
       <pre>Carlos Perez
 Jueves   1   7,5 Hrs 20:30 a 04:30
@@ -4801,6 +5445,6 @@ async function instalarApp(){
     : '💻 En Chrome/Edge:\n\nMenú ⋮ → "Instalar app" (o el ícono de instalar en la barra de direcciones).');
 }
 </script>
-<script src="js/version-horarios.js?v=20"></script>
+<script src="js/version-horarios.js?v=21"></script>
 </body>
 </html>
