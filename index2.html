@@ -4797,13 +4797,36 @@ function plPrepararImagen(src){
   const neg = new Uint8Array(W * H);     // 1 = tinta
   const razon = new Float32Array(W * H);
   const rad = Math.max(8, Math.round(W / 32));
+  // Brillo del papel: lo que más se repite entre lo claro (percentil 90).
+  const hist = new Uint32Array(256);
+  for (let q = 0; q < W * H; q++) hist[Math.max(0, Math.min(255, Math.round(gris[q])))]++;
+  let acum = 0, papel = 255;
+  for (let v = 0; v < 256; v++) { acum += hist[v]; if (acum >= W * H * 0.9) { papel = v; break; } }
+  papel = Math.max(80, papel);
+  // Celdas negras: zonas donde la MAYORÍA de los píxeles cercanos es muy
+  // oscura. Contando la mayoría (y no el promedio) el borde de la celda
+  // queda nítido y la letra blanca de adentro igual cuenta como celda.
+  const osc = new Float64Array((W + 1) * (H + 1));
+  for (let y = 1; y <= H; y++) { let fila = 0;
+    for (let x = 1; x <= W; x++) { fila += gris[(y-1) * W + (x-1)] < 0.5 * papel ? 1 : 0; osc[y * (W + 1) + x] = osc[(y-1) * (W + 1) + x] + fila; } }
+  const radN = Math.max(6, Math.round(rad * 0.6));
+  const enNegro = (x, y) => {
+    const x0 = Math.max(0, x - radN), x1 = Math.min(W, x + radN + 1), y0 = Math.max(0, y - radN), y1 = Math.min(H, y + radN + 1);
+    const s = osc[y1 * (W + 1) + x1] - osc[y0 * (W + 1) + x1] - osc[y1 * (W + 1) + x0] + osc[y0 * (W + 1) + x0];
+    return s > 0.55 * (x1 - x0) * (y1 - y0);
+  };
   for (let y = 0; y < H; y++) {
     const y0 = Math.max(0, y - rad), y1 = Math.min(H, y + rad + 1);
     for (let x = 0; x < W; x++) {
       const x0 = Math.max(0, x - rad), x1 = Math.min(W, x + rad + 1);
       const n = (x1 - x0) * (y1 - y0);
       const media = (integ[y1 * (W + 1) + x1] - integ[y0 * (W + 1) + x1] - integ[y1 * (W + 1) + x0] + integ[y0 * (W + 1) + x0]) / n;
-      const r = gris[y * W + x] / Math.max(1, media);
+      // Celdas NEGRAS con letra blanca (los LIBRE y los días destacados de
+      // la planilla): ahí la tinta es lo más CLARO que su alrededor, así que
+      // se lee al revés. El paso entre una y otra lectura es gradual para no
+      // dejar un corte brusco en el borde de la celda.
+      const g0 = gris[y * W + x];
+      const r = enNegro(x, y) ? (papel - g0) / Math.max(1, papel - Math.min(media, 0.5 * papel)) : g0 / Math.max(1, media);
       razon[y * W + x] = r;
       neg[y * W + x] = r < 0.85 ? 1 : 0;
     }
@@ -4855,8 +4878,20 @@ function plPrepararImagen(src){
     if (bot - top >= 12) bandas.push({ top, alto: bot - top + 1 });
   }
   const altoFila = bandas.length ? bandas.map(b => b.alto).sort((a, b) => a - b)[Math.floor(bandas.length / 2)] : 0;
-  // Bandas raras (mucho más altas o bajas: el título, el pie) no son días.
-  if (altoFila) bandas = bandas.filter(b => b.alto <= altoFila * 1.8 && b.alto >= altoFila * 0.5);
+  // Una banda del alto de dos o tres filas son filas sin línea entre medio
+  // (dos LIBRE negros seguidos no tienen línea blanca entre ellos): se parte.
+  // Las bandas raras que quedan (el título, el pie) no son días.
+  if (altoFila) {
+    const partidas = [];
+    bandas.forEach(b => {
+      const k = Math.round(b.alto / altoFila);
+      if (k >= 2 && k <= 4 && Math.abs(b.alto / k - altoFila) <= altoFila * 0.25) {
+        const h = b.alto / k;
+        for (let i = 0; i < k; i++) partidas.push({ top: Math.round(b.top + i * h), alto: Math.round(h) });
+      } else partidas.push(b);
+    });
+    bandas = partidas.filter(b => b.alto <= altoFila * 1.8 && b.alto >= altoFila * 0.5);
+  }
   // Renglones por los espacios en blanco entre uno y otro, contando SOLO
   // la tinta de trazos cortos (letras): un resto de línea que no se alcanzó
   // a borrar es un tramo largo y no cuenta. Sirve para planillas sin líneas
@@ -4977,6 +5012,13 @@ function plLimpiarOCR(texto, anio, mes){
         if (dg.length >= 2) cands.push({ n: parseInt(dg.slice(0, 2), 10), tras: src.slice(2) });
         cands.push({ n: parseInt(dg.slice(0, 1), 10), tras: src.slice(1) });
       });
+      // También un número suelto entre las primeras palabras, por si delante
+      // quedó basura del borde («Sábado 7 26 - 7,5 Hrs…»): solo se usará si
+      // calza con el calendario.
+      { const re = /(^|\s)(\d{1,2})(?=\s)/g; let mt, vistas = 0;
+        while ((mt = re.exec(resto)) && vistas < 3) { vistas++;
+          if (mt.index > 12) break;
+          cands.push({ n: parseInt(mt[2], 10), tras: resto.slice(mt.index + mt[0].length) }); } }
       const esperado = previo >= 28 ? [previo + 1, 1] : (previo ? [previo + 1] : []);
       let elegido = cands.find(c => esperado.includes(c.n) && calza(c.n, diaIdx, previo))
                  || cands.find(c => calza(c.n, diaIdx, previo) && String(c.n).length === 2)
@@ -4990,7 +5032,18 @@ function plLimpiarOCR(texto, anio, mes){
       if (!elegido && cands.length) elegido = cands[0];        // la revisión lo va a marcar
       if (elegido) {
         // «7 5 Hrs» que quedó suelto tras sacar el número: es 7,5.
-        const tras = elegido.tras.replace(/^[\s\-—–:;.,]+/, '').replace(/^([1-9])\s([05])\s*(?=H)/, '$1,$2 ');
+        let tras = elegido.tras.replace(/^[\s\-—–:;.,*]+/, '').replace(/^([1-9])\s([05])\s*(?=H)/, '$1,$2 ');
+        // Una letra o número suelto antes del turno es basura del borde de la
+        // celda: «7 LISRE», «f LIZRE», «L 7,5 Hrs».
+        tras = tras.replace(/^\S\s+(?=\S{3,})/, '');
+        // La celda es una sola palabra con forma de LIBRE (L…E, 4 a 6 letras,
+        // sin números): en la planilla la única palabra así es LIBRE. Cubre lo
+        // que sale de la letra blanca sobre negro: LOTE, LIZUE, LISTE, LIZRE.
+        // Se ignoran signos sueltos («LITE -», «LICT:E —»). Tiene que parecerse
+        // de verdad: empezar como LIBRE (L/U/I/1) o tener sus letras del medio.
+        const pal = tras.replace(/[^A-Za-zÁÉÍÓÚáéíóú0-9\s]/g, '').trim();
+        if (/^[A-Za-zÁÉÍÓÚáéíóú]{3,6}$/.test(pal) && !/^(lxf|vacac)/i.test(pal)
+            && (/^[L1IU]/i.test(pal) || /br|ib|re$/i.test(pal))) tras = 'LIBRE';
         previo = elegido.n; diaPrevio = diaIdx;
         l = md[1] + ' ' + elegido.n + ' ' + tras;
       } else diaPrevio = -1;
@@ -5004,6 +5057,8 @@ function plLimpiarOCR(texto, anio, mes){
       const hh = DIG(h), mm = DIG(mi);
       return (/^\d{1,2}$/.test(hh) && /^\d{2}$/.test(mm) && +hh < 24 && +mm < 60) ? hh + ':' + mm : m0;
     });
+    // La «a» itálica entre dos horas se lee como 0, 00, 9, 4, % u o: «19:30003:30».
+    l = l.replace(/(\d{1,2}:\d{2})\s?(?:[0Oo9%4a2Qq8]{1,2}|\s)\s?(\d{2}:\d{2})/g, '$1 a $2');
     // Rango con horas pegadas o con signos de más: «18:30: a0230», «1830 a 02:30».
     l = l.replace(/(?<![\d,.])(\d{1,2})[:\s]?(\d{2}):?\s*(a|-|–)\s*(\d{1,2})[:\s]?(\d{2})(?!\d)/g, (m0, h1, m1, sep, h2, m2) =>
       (+h1 < 24 && +m1 < 60 && +h2 < 24 && +m2 < 60) ? `${h1.padStart(2, '0')}:${m1} a ${h2.padStart(2, '0')}:${m2}` : m0);
@@ -5445,6 +5500,6 @@ async function instalarApp(){
     : '💻 En Chrome/Edge:\n\nMenú ⋮ → "Instalar app" (o el ícono de instalar en la barra de direcciones).');
 }
 </script>
-<script src="js/version-horarios.js?v=21"></script>
+<script src="js/version-horarios.js?v=22"></script>
 </body>
 </html>

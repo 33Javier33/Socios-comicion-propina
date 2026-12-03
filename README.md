@@ -232,6 +232,19 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-03 — Horarios: lectura por foto ajustada a la planilla REAL del casino (SW Horarios v40)
+- Probada con una **foto real** de la planilla de diciembre (tabla de un socio), comparando día por día contra el papel. **Antes: 11 de 31 bien. Ahora: 27 a 29 de 31**, según cómo se recorte, y **ningún día mal sin aviso** (lo demás queda marcado o avisado como faltante).
+- **Celdas negras con letra blanca** (LIBRE, VIERNES, SÁBADO): antes quedaban como manchas («EE») y se perdían filas.
+  - Ahora se detectan con una máscara nítida: zonas donde la mayoría de los píxeles cercanos es muy oscura. Ahí se lee al revés: la tinta es lo más claro.
+  - El borde de la celda queda limpio, sin cuñas que se lean como «*» o «g».
+- **Filas sin línea entre medio** (dos LIBRE negros seguidos): la franja doble o triple se parte en filas, en vez de descartarse.
+- **Limpieza del texto:**
+  - La «a» itálica o subrayada entre horas, leída como 0, 00, 9, 2 u 8, se corrige: «19:30003:30» → «19:30 a 03:30».
+  - Una celda de una sola palabra con forma de LIBRE («LOTE», «LIZRE», «UBRE», «Liare») pasa a ser LIBRE.
+  - Se quitan las letras sueltas antes del turno.
+  - El número del día también se busca entre las primeras palabras, pero solo si calza con el calendario.
+- Lo que todavía puede fallar con esta planilla: la última fila si sale cortada en el borde de la foto (se avisa como día faltante), y algún horario con dígitos borrados (queda marcado para elegirlo a mano).
+
 #### 2026-12-03 — Horarios: la planilla vuelve a leerse desde una foto, gratis en el teléfono (SW Horarios v39)
 - **📷 Tomar foto / 🖼️ Subir imagen** vuelven a «Importar planilla del mes» (un socio). Se recupera el recortador de sep-2026 (rotar, recortar, «Todo»).
 - **Lectura gratis en el propio teléfono con Tesseract.js 5.1.1** (CDN jsdelivr, idioma español). Sin cuentas ni claves: no se usa la función `leer-planilla` ni Anthropic. La primera vez descarga el lector (unos MB) y después queda en caché.
