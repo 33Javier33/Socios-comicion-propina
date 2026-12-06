@@ -232,6 +232,12 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-06 — Recaudaciones: «monto estimado» (no exacto) para corregir con el punto actualizado (SW v210)
+- Una recaudación puede quedar marcada como **monto estimado**: se sabe aproximadamente (puede faltar o sobrar un poco) y se corrige cuando la comisión entregue la actualización del punto. Se puede marcar desde diario.propi, propi.solicitada y aquí.
+- **Aviso arriba del historial** (`_recPintarEstimados`): «Hay N recaudaciones con monto estimado», cada una con su fecha, tipo, monto y un botón **✏️ Corregir** que abre el editor. En la tarjeta del día, la recaudación lleva la etiqueta **≈ ESTIMADO**.
+- En el editor, casilla **«≈ Monto estimado (no exacto)»**: al corregir se pone el monto exacto y se desmarca. La auditoría registra «(ESTIMADO)» o «(exacto)».
+- **Base de datos:** columna nueva `recaudaciones.estimado` (boolean, por defecto false) en el proyecto REC. SQL en `migracion-recaudaciones-estimado.sql`; hay que correrlo una vez, **después de un respaldo**. Mientras no exista, las tres apps guardan el monto igual (sin la marca) y avisan «falta activar esa opción en la base»: nunca se pierde un registro.
+
 #### 2026-12-03 — Horarios: «Quién tiene turnos» dice exactamente qué falta (SW Horarios v43)
 - **Problema:** en «a medias» se mezclaban dos cosas distintas, y por eso aparecían tantos «con problemas»:
   - socios con su planilla casi completa, a los que les faltaban 1 a 3 días, sin decir cuáles;

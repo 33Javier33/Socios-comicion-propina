@@ -32,6 +32,34 @@ function _recDiasFaltantes(fechasConDatos) {
     return faltan;
 }
 
+// Recaudaciones cargadas como MONTO ESTIMADO (no exacto): hay que corregirlas
+// al monto que entregue la actualización del punto. Se listan arriba del
+// historial, cada una con su botón para abrir el editor.
+function _recPintarEstimados(datos) {
+    const el = document.getElementById('recEstimadosAviso');
+    if (!el) return;
+    const est = (datos || []).filter(r => r.estimado === true)
+        .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+    if (!est.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const fila = r => {
+        const f = String(r.fecha).substring(0, 10), p = f.split('-');
+        const tipo = r.tipo === 'Mesas' ? 'SalaDeJuegos' : r.tipo;
+        return '<div style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;">'
+            + '<span style="font-weight:800;">' + p[2] + '/' + p[1] + '</span>'
+            + '<span>' + tipo + '</span>'
+            + '<span style="font-weight:800;">≈ ' + formatearMoneda(r.monto) + '</span>'
+            + (r.arqueado ? '<span style="font-size:0.85em;color:#92400e;">🔒 ya en caja</span>'
+               : '<button onclick="rec_abrirEditar(\'' + f + '\',\'' + tipo + '\',' + Number(r.monto) + ',\'' + r.originalIndex + '\')" '
+                 + 'style="margin-left:auto;background:#fff;border:1px solid #d97706;color:#b45309;border-radius:6px;padding:3px 10px;font-weight:800;cursor:pointer;font-size:0.85em;">✏️ Corregir</button>')
+            + '</div>';
+    };
+    el.style.display = 'block';
+    el.innerHTML = '<div style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:12px;padding:12px 14px;margin-bottom:14px;color:#78350f;font-size:0.88em;line-height:1.45;">'
+        + '<b>≈ ' + (est.length === 1 ? 'Hay 1 recaudación con monto estimado' : 'Hay ' + est.length + ' recaudaciones con monto estimado') + ' (no exacto)</b><br>'
+        + '<span style="font-size:0.92em;">Hay que corregirlas al monto que entreguen con la actualización del punto: abre ✏️, pon el monto exacto y desmarca «estimado».</span>'
+        + est.map(fila).join('') + '</div>';
+}
+
 function _recPintarFaltantes(fechasConDatos) {
     // Se pinta en DOS lugares: arriba de la sección (para verlo sin bajar) y
     // junto al historial por fecha, que es donde se corrige.
@@ -183,6 +211,8 @@ function procesarDatosRecaudacion(datos, silent) {
     // mapa. Antes se calculaba una sola vez al abrir el arqueo y se quedaba
     // pegado: entraba una recaudación nueva y el número no se movía.
     if (typeof aq_pintarPuntosPeriodo === 'function') { try { aq_pintarPuntosPeriodo(); } catch(e){} }
+    // El aviso de montos estimados no toca la lista: se actualiza siempre.
+    try { _recPintarEstimados(datos); } catch(e) {}
 
     if(silent) return;
 
@@ -262,8 +292,8 @@ function procesarDatosRecaudacion(datos, silent) {
                     + `<button onclick="rec_borrarFila('${idx}','${nombreTipo}','${fecha}')" style="background:none;border:1px solid var(--danger);color:var(--danger);border-radius:5px;padding:2px 7px;cursor:pointer;font-size:0.78em;">🗑️</button>`;
                 const detBtn = `<button onclick="event.stopPropagation();rec_abrirDetalle(${detDataStr})" title="Ver detalle" style="background:none;border:1px solid #cbd5e1;color:#64748b;border-radius:5px;padding:2px 7px;cursor:pointer;font-size:0.78em;">🔍</button>`;
                 tiposHtml += `<div class="type-item" data-tipo="${nombreTipo}">`
-                    + `<span class="type-name">${nombreTipo}${regPor ? `<br><small style="font-size:0.68em;color:#7f8c8d;font-weight:500">👤 ${regPor}</small>` : ''}</span>`
-                    + `<span class="type-value">${formatearMoneda(valorTipo)}</span>`
+                    + `<span class="type-name">${nombreTipo}${reg && reg.estimado ? ` <span title="Monto no exacto: corregir con la actualización del punto" style="display:inline-block;background:#fbbf24;color:#451a03;border-radius:999px;padding:1px 7px;font-size:0.7em;font-weight:800;">≈ ESTIMADO</span>` : ''}${regPor ? `<br><small style="font-size:0.68em;color:#7f8c8d;font-weight:500">👤 ${regPor}</small>` : ''}</span>`
+                    + `<span class="type-value">${reg && reg.estimado ? '≈ ' : ''}${formatearMoneda(valorTipo)}</span>`
                     + `<div style="display:flex;gap:3px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end;">`
                     + arqueadoBadge
                     + editBtns
@@ -418,6 +448,8 @@ function rec_abrirEditar(fecha, tipo, monto, idx) {
         sel.appendChild(opt); sel.value = tipo;
     }
     document.getElementById('recEditMonto').value = new Intl.NumberFormat('es-CL').format(monto);
+    const _reg = (recDatosRaw || []).find(r => String(r.originalIndex) === String(idx));
+    const _est = document.getElementById('recEditEstimado'); if (_est) _est.checked = !!(_reg && _reg.estimado);
     document.getElementById('modalRecEditar').style.display = 'block';
 }
 
@@ -450,6 +482,7 @@ function rec_abrirAgregar(fechaPredefinida) {
     document.getElementById('recEditFechaHidden').value = fecha;
     document.getElementById('recEditFechaInput').value = fecha;
     document.getElementById('recEditMonto').value = '';
+    { const _e = document.getElementById('recEditEstimado'); if (_e) _e.checked = false; }
     document.getElementById('modalRecEditar').style.display = 'block';
     setTimeout(() => document.getElementById('recEditMonto').focus(), 150);
 }
@@ -461,6 +494,7 @@ async function rec_guardarCambio() {
     const fecha = document.getElementById('recEditFechaInput').value;
     const raw   = document.getElementById('recEditMonto').value.replace(/\./g, '').replace(/,/g, '');
     const monto = parseInt(raw);
+    const estimado = !!(document.getElementById('recEditEstimado') || {}).checked;
     if (!fecha || !monto || !tipo) return showToast('Completa todos los campos', 'error');
 
     // Bloqueo de seguridad: no guardar si el tipo ya está verificado para esa fecha
@@ -480,13 +514,15 @@ async function rec_guardarCambio() {
         // Se mira la respuesta: antes decía «agregado» aunque la base lo
         // rechazara (por ejemplo, al mezclar áreas con un Total General).
         if (modo === 'editar' && idx !== '') {
-            const r = await rec_postRec({ action: 'update', sheetIndex: idx, tipo, fecha, monto });
+            const r = await rec_postRec({ action: 'update', sheetIndex: idx, tipo, fecha, monto, estimado });
             if (r && r.status === 'error') { showToast(r.message || 'No se pudo actualizar', 'error'); document.getElementById('modalRecEditar').style.display = 'block'; return; }
-            showToast('Registro actualizado', 'success');
+            if (r && r.aviso === 'SIN_COLUMNA_ESTIMADO') showToast('Actualizado, pero SIN la marca de estimado: falta activar esa opción en la base', 'error');
+            else showToast('Registro actualizado', 'success');
         } else {
-            const r = await rec_postRec({ action: 'add', tipo, fecha, monto });
+            const r = await rec_postRec({ action: 'add', tipo, fecha, monto, estimado });
             if (r && r.status === 'error') { showToast(r.message || 'No se pudo guardar', 'error'); document.getElementById('modalRecEditar').style.display = 'block'; return; }
-            showToast('Registro agregado', 'success');
+            if (r && r.aviso === 'SIN_COLUMNA_ESTIMADO') showToast('Guardado, pero SIN la marca de estimado: falta activar esa opción en la base', 'error');
+            else showToast('Registro agregado', 'success');
         }
         try { localStorage.removeItem(CACHE_KEY_REC); } catch(e) {}
         cargarRecaudaciones();

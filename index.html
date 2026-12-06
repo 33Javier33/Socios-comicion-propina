@@ -1268,6 +1268,11 @@
                             style="width:100%;padding:10px;border:1px solid #ddd;border-radius:8px;font-size:1.15em;font-weight:800;box-sizing:border-box;"
                             oninput="formatearInputMonto(this)" placeholder="Ej: 1.500.000">
                     </div>
+                    <!-- Monto ESTIMADO: no es el exacto; se corrige con el punto actualizado. -->
+                    <label style="display:flex;gap:10px;align-items:flex-start;margin-top:12px;padding:10px 12px;border:1.5px dashed #f59e0b;border-radius:10px;cursor:pointer;font-size:0.85em;line-height:1.35;">
+                        <input type="checkbox" id="recEditEstimado" style="width:20px;height:20px;margin-top:1px;flex-shrink:0;accent-color:#f59e0b;">
+                        <span><b>≈ Monto estimado (no exacto)</b><br><span style="color:#64748b;font-size:0.92em;">Puede faltar o sobrar un poco. Desmárcalo al corregirlo con el monto de la actualización del punto.</span></span>
+                    </label>
                     <div style="display:flex;gap:10px;margin-top:20px;">
                         <button id="recBtnGuardar" onclick="rec_guardarCambio()" class="btn-submit" style="flex:1;">Guardar</button>
                         <button onclick="document.getElementById('modalRecEditar').style.display='none'" class="btn-submit" style="flex:1;background:#999;border:none;">Cancelar</button>
@@ -1441,6 +1446,8 @@
 
             <!-- Aviso de días sin recaudación (se llena desde procesarDatosRecaudacion) -->
             <div id="recFaltantesAviso" style="display:none;"></div>
+            <!-- Recaudaciones cargadas como «monto estimado»: hay que corregirlas -->
+            <div id="recEstimadosAviso" style="display:none;"></div>
             <div id="contenedorFechas">
                 <div id="skRecaudaciones">
                     <div class="sk-card"><div class="sk sk-line" style="width:40%;margin-bottom:10px;height:16px"></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div></div></div><div class="sk-card"><div class="sk sk-line" style="width:40%;margin-bottom:10px;height:16px"></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div></div></div><div class="sk-card"><div class="sk sk-line" style="width:40%;margin-bottom:10px;height:16px"></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div><div class="sk sk-line" style="height:11px"></div></div></div>
@@ -2434,7 +2441,7 @@
     <script src="js/cache.js?v=32"></script>
     <script src="js/auth.js?v=36"></script>
     <script src="js/config.js?v=100"></script>
-    <script src="js/supabase-config.js?v=78"></script>
+    <script src="js/supabase-config.js?v=79"></script>
     <script src="js/api.js?v=41"></script>
     <script src="js/vendor/qrcode.js?v=1"></script>
     <script src="js/qr-socios.js?v=2"></script>
@@ -2445,7 +2452,7 @@
     <script src="js/desglose-anticipos.js?v=39"></script>
     <script src="js/meses-anteriores.js?v=33"></script>
     <script src="js/batch-dias-pt.js?v=32"></script>
-    <script src="js/recaudacion.js?v=54"></script>
+    <script src="js/recaudacion.js?v=55"></script>
     <script src="js/arqueo.js?v=43"></script>
     <script src="js/canje.js?v=32"></script>
     <script src="js/notas.js?v=34"></script>

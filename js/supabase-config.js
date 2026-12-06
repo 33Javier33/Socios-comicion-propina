@@ -2692,6 +2692,7 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
                     divisor: divMap[r.fecha] || null,
                     created_at: r.created_at || null,
                     registrado_por_nombre: r.registrado_por_nombre || null,
+                    estimado: r.estimado === true,   // monto no exacto: corregir con el punto actualizado
                     arqueado: r.arqueado === true,
                     arqueado_at: r.arqueado_at || null,
                     arqueado_por: r.arqueado_por || null,
@@ -2711,13 +2712,18 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
             try {
                 const _conf = await _recConflictoGeneral(body.fecha, body.tipo || 'Sin Tipo');
                 if (_conf) return err(_conf);
-                const { error } = await dbRec.from('recaudaciones').insert({
-                    id: crypto.randomUUID(),
-                    fecha: body.fecha,
-                    tipo: body.tipo || 'Sin Tipo',
-                    monto: Number(body.monto) || 0
-                });
+                // Monto ESTIMADO (columna `estimado`). Si la columna todavía no
+                // existe, se guarda igual sin la marca y se avisa.
+                const fila = { id: crypto.randomUUID(), fecha: body.fecha, tipo: body.tipo || 'Sin Tipo', monto: Number(body.monto) || 0 };
+                if (body.estimado === true) fila.estimado = true;
+                let { error } = await dbRec.from('recaudaciones').insert(fila);
+                let _avisoEst = null;
+                if (error && fila.estimado && /estimado/i.test(String(error.message || ''))) {
+                    delete fila.estimado; _avisoEst = 'SIN_COLUMNA_ESTIMADO';
+                    ({ error } = await dbRec.from('recaudaciones').insert(fila));
+                }
                 if (error) throw error;
+                body._avisoEst = _avisoEst;
                 // Presencia: avisar a las otras apps que se agregó un dato
                 if (typeof window.recPresAgrego === 'function') {
                     const _resp = (typeof getSesionResponsableObj === 'function') ? getSesionResponsableObj() : {};
@@ -2725,11 +2731,11 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
                     window.recPresAgrego(_nom, body.tipo || '');
                 }
                 _sbAudit('Registrar Recaudación', {
-                    detalle: `Fecha: ${body.fecha} | Tipo: ${body.tipo || 'Sin Tipo'} | Monto: $${Number(body.monto || 0).toLocaleString('es-CL')}`,
-                    datos: { fecha: body.fecha, tipo: body.tipo, monto: Number(body.monto || 0) }
+                    detalle: `Fecha: ${body.fecha} | Tipo: ${body.tipo || 'Sin Tipo'} | Monto: $${Number(body.monto || 0).toLocaleString('es-CL')}${body.estimado === true ? ' (ESTIMADO)' : ''}`,
+                    datos: { fecha: body.fecha, tipo: body.tipo, monto: Number(body.monto || 0), estimado: body.estimado === true }
                 });
                 _notificarCambio();
-                return succ();
+                return ok({ status: 'success', data: [], aviso: body._avisoEst || null });
             } catch (e) { return err(e.message); }
         }
 
@@ -2767,19 +2773,23 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
                 // área y total general en una misma noche.
                 const _conf = await _recConflictoGeneral(body.fecha, body.tipo || 'Sin Tipo', id);
                 if (_conf) return err(_conf);
-                const { error } = await dbRec.from('recaudaciones').update({
-                    fecha: body.fecha,
-                    tipo: body.tipo || 'Sin Tipo',
-                    monto: Number(body.monto) || 0
-                }).eq('id', id);
+                const cambios = { fecha: body.fecha, tipo: body.tipo || 'Sin Tipo', monto: Number(body.monto) || 0 };
+                if (typeof body.estimado === 'boolean') cambios.estimado = body.estimado;
+                let { error } = await dbRec.from('recaudaciones').update(cambios).eq('id', id);
+                let _avisoEst = null;
+                if (error && ('estimado' in cambios) && /estimado/i.test(String(error.message || ''))) {
+                    delete cambios.estimado; if (body.estimado) _avisoEst = 'SIN_COLUMNA_ESTIMADO';
+                    ({ error } = await dbRec.from('recaudaciones').update(cambios).eq('id', id));
+                }
                 if (error) throw error;
+                body._avisoEst = _avisoEst;
                 _sbAudit('Actualizar Recaudación', {
                     idAfectado: id,
-                    detalle: `Fecha: ${body.fecha} | Tipo: ${body.tipo || 'Sin Tipo'} | Monto: $${Number(body.monto || 0).toLocaleString('es-CL')}`,
-                    datos: { id, fecha: body.fecha, tipo: body.tipo, monto: Number(body.monto || 0) }
+                    detalle: `Fecha: ${body.fecha} | Tipo: ${body.tipo || 'Sin Tipo'} | Monto: $${Number(body.monto || 0).toLocaleString('es-CL')}${body.estimado === true ? ' (ESTIMADO)' : body.estimado === false ? ' (exacto)' : ''}`,
+                    datos: { id, fecha: body.fecha, tipo: body.tipo, monto: Number(body.monto || 0), estimado: body.estimado }
                 });
                 _notificarCambio();
-                return succ();
+                return ok({ status: 'success', data: [], aviso: body._avisoEst || null });
             } catch (e) { return err(e.message); }
         }
 
