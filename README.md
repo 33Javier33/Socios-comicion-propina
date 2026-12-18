@@ -232,6 +232,15 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-18 — Divisor con los part-time del día (Batch PT) (SW v211)
+- **Regla:** el divisor de una noche = puntos de **planta** + puntos de los **part-time que trabajaron esa noche** (días marcados con «➕ Batch PT» o desde su calendario). Ej. real: 17/12 → 800 + Diego (4) + Camila (8) = **812**.
+- **Montos recaudados:** cada día con part-time muestra bajo el divisor quiénes trabajaron y el cálculo (`rec_htmlDivisorPT`):
+  - **✓** si el divisor ya los incluye;
+  - **«Faltan los puntos part-time del día (+N)»** con botón **➕ Sumar PT → total** si el divisor es solo el de planta;
+  - **«no coincide con el calculado»** con botón **Usar** si tiene otro valor.
+- **Al guardar un Batch PT** (`rec_ajustarDivisoresPT`): los divisores de esos días que estaban en «planta + PT de antes» se actualizan solos con los PT nuevos, y se avisa «Divisor actualizado con los part-time: 17/12 812→818». Un divisor puesto a mano con otro valor **no se toca** (queda el botón).
+- Los puntos de planta son los mismos del panel de Gestión de Socios. Los de cada part-time salen de su ficha.
+
 #### 2026-12-06 — Recaudaciones: «monto estimado» (no exacto) para corregir con el punto actualizado (SW v210)
 - Una recaudación puede quedar marcada como **monto estimado**: se sabe aproximadamente (puede faltar o sobrar un poco) y se corrige cuando la comisión entregue la actualización del punto. Se puede marcar desde diario.propi, propi.solicitada y aquí.
 - **Aviso arriba del historial** (`_recPintarEstimados`): «Hay N recaudaciones con monto estimado», cada una con su fecha, tipo, monto y un botón **✏️ Corregir** que abre el editor. En la tarjeta del día, la recaudación lleva la etiqueta **≈ ESTIMADO**.

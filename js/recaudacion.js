@@ -324,6 +324,7 @@ function procesarDatosRecaudacion(datos, silent) {
                             onchange="rec_actualizarDivisor('${fecha}', this.value)">
                         <span style="font-size:0.78em;color:var(--success);font-weight:700;">${puntoNoche !== null ? formatearMoneda(puntoNoche) + ' / pto' : '—'}</span>
                     </div>
+                    ${rec_htmlDivisorPT(fecha, dia.divisor)}
                     <div style="display:flex;gap:6px;">
                         <button onclick="rec_abrirAgregar('${fecha}')" style="background:var(--success);color:white;border:none;border-radius:7px;padding:6px 11px;font-size:0.8em;font-weight:700;cursor:pointer;">➕ Agregar</button>
                         <button onclick="rec_copiarReporte('${fecha}')" style="background:#607d8b;color:white;border:none;border-radius:7px;padding:6px 11px;font-size:0.8em;font-weight:700;cursor:pointer;">📋 Copiar</button>
@@ -546,6 +547,73 @@ async function rec_borrarFila(idx, tipo, fecha) {
     } catch(e) {
         showToast('Error al borrar', 'error');
     } finally { toggleLoader(false); }
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// DIVISOR CON LOS PART-TIME DEL DÍA
+//
+// El divisor de una noche es: puntos de PLANTA + puntos de los socios
+// PART-TIME que trabajaron esa noche (los días que se les marcan con el
+// botón «Batch PT» o desde su calendario). Ej.: 17/12 → 800 + Diego (4) +
+// Camila (8) = 812.
+//
+// En diario.propi se suele poner solo el de planta, así que acá se muestra
+// cuánto suman los PT de ese día y, si faltan, un botón para sumarlos. Y al
+// guardar un batch, los divisores que estaban en «planta + PT de antes» se
+// actualizan solos (ver rec_ajustarDivisoresPT).
+// ══════════════════════════════════════════════════════════════════════
+function rec_ptDelDia(fecha) {
+    if (!globalDiasPT || !cacheSocios) return { pts: 0, socios: [] };
+    const socios = cacheSocios.filter(s => s.contrato === 'Part-Time' && s.puntosActivos !== false
+        && (globalDiasPT[s.id] || []).some(d => String(d).substring(0, 10) === fecha));
+    return { pts: socios.reduce((a, s) => a + (Number(s.puntos) || 0), 0), socios };
+}
+// Puntos de planta: el mismo número del panel de Gestión de Socios.
+function rec_ptsPlanta() {
+    return (cacheSocios || []).filter(s => s.visible !== false && s.puntosActivos !== false && s.contrato === 'Planta')
+        .reduce((a, s) => a + (Number(s.puntos) || 0), 0);
+}
+// Línea de ayuda bajo el divisor de una tarjeta de día (solo si hubo PT).
+function rec_htmlDivisorPT(fecha, divisor) {
+    const pt = rec_ptDelDia(fecha);
+    if (!pt.pts) return '';
+    const planta = rec_ptsPlanta();
+    const sug = planta + pt.pts;
+    const quienes = pt.socios.map(s => `${s.nombre} (${Number(s.puntos) || 0})`).join(', ');
+    const div = divisor !== null && divisor !== undefined ? Number(divisor) : null;
+    const btn = (txt) => `<button onclick="rec_actualizarDivisor('${fecha}', ${sug})" style="margin-left:6px;background:#7c3aed;color:#fff;border:none;border-radius:6px;padding:3px 9px;font-size:0.95em;font-weight:800;cursor:pointer;">${txt}</button>`;
+    let estado, color;
+    if (div === sug)         { color = '#15803d'; estado = `✓ El divisor incluye a los part-time del día`; }
+    else if (div === planta) { color = '#7c3aed'; estado = `Faltan los puntos part-time del día (+${pt.pts})` + btn(`➕ Sumar PT → ${sug}`); }
+    else if (div === null)   { color = '#b45309'; estado = `Sin divisor · corresponde ${sug}` + btn(`Usar ${sug}`); }
+    else                     { color = '#b45309'; estado = `El divisor (${div}) no coincide con el calculado (${sug})` + btn(`Usar ${sug}`); }
+    return `<div style="width:100%;font-size:0.76em;line-height:1.45;color:#475569;">
+        <span style="color:#7c3aed;font-weight:800;">👥 Part-time este día:</span> ${quienes}
+        · <b>${planta}</b> planta + <b>${pt.pts}</b> PT = <b>${sug}</b><br>
+        <span style="color:${color};font-weight:700;">${estado}</span></div>`;
+}
+// Al guardar un batch: los divisores de esos días que estaban en «planta +
+// los PT que había antes» se actualizan solos con los PT nuevos. Si el
+// divisor tenía otro valor (puesto a mano), no se toca: queda el botón.
+async function rec_ajustarDivisoresPT(fechas, ptAntes) {
+    if (typeof globalRecGrupos === 'undefined' || !globalRecGrupos) return [];
+    const planta = rec_ptsPlanta();
+    const cambiados = [];
+    for (const fecha of fechas) {
+        const g = globalRecGrupos[fecha];
+        if (!g || g.divisor === null || g.divisor === undefined) continue;
+        const antes = ptAntes[fecha] || 0, ahora = rec_ptDelDia(fecha).pts;
+        if (ahora === antes || Number(g.divisor) !== planta + antes) continue;
+        try {
+            const r = await rec_postRec({ action: 'updateDivisor', fecha, divisor: planta + ahora });
+            if (!r || r.status !== 'error') { cambiados.push({ fecha, de: Number(g.divisor), a: planta + ahora }); g.divisor = planta + ahora; }
+        } catch (e) {}
+    }
+    if (cambiados.length) {
+        try { localStorage.removeItem(CACHE_KEY_REC); } catch (e) {}
+        if (typeof cargarRecaudaciones === 'function') cargarRecaudaciones(true);
+    }
+    return cambiados;
 }
 
 async function rec_actualizarDivisor(fecha, valor) {

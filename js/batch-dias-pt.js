@@ -252,6 +252,11 @@ async function batchPT_guardarDias() {
             userAgent: infoDispositivo.userAgent
         };
 
+        // Puntos PT de cada día ANTES de guardar: para saber qué divisores
+        // estaban en «planta + PT» y actualizarlos con los PT nuevos.
+        const ptAntes = {};
+        if (typeof rec_ptDelDia === 'function') diasGuardados.forEach(f => { ptAntes[f] = rec_ptDelDia(f).pts; });
+
         const res = await callApiSocios('guardarBatchDiasPartTime', payload);
 
         if (res.status === 'success') {
@@ -261,6 +266,17 @@ async function batchPT_guardarDias() {
                 globalDiasPT[id] = [...new Set([...existentes, ...diasGuardados])].sort();
             });
             if (typeof recalcularTotalPT === 'function') recalcularTotalPT();
+            // Divisor de esos días en Montos Recaudados: se suman los PT nuevos.
+            if (typeof rec_ajustarDivisoresPT === 'function') {
+                const cambios = await rec_ajustarDivisoresPT(diasGuardados, ptAntes);
+                if (cambios.length) {
+                    const fmt = f => f.split('-').reverse().slice(0, 2).join('/');
+                    showToast('Divisor actualizado con los part-time: ' + cambios.map(c => `${fmt(c.fecha)} ${c.de}→${c.a}`).join(' · '), 'success');
+                }
+            }
+            if (typeof procesarDatosRecaudacion === 'function' && typeof recDatosRaw !== 'undefined' && recDatosRaw) {
+                try { _recUltimaFirma = ''; procesarDatosRecaudacion(recDatosRaw, false); } catch (e) {}
+            }
             batchPTSociosSeleccionados = [];
             batchPTDiasSeleccionados = [];
             if (idActivo && sociosGuardados.includes(idActivo)) {
