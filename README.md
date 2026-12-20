@@ -232,6 +232,21 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-20 — Nueva sección «Historial de Notificaciones» (SW v213)
+- **Problema:** la campana muestra lo nuevo y, al cerrarla, lo da por visto. Después no había dónde volver a mirar esos avisos para verificarlos.
+- **Sección nueva 🔔 Historial de Notificaciones** (menú de secciones, y botón **«📜 Ver historial completo»** al pie de la campana), en `js/notif-historial.js`.
+  - Lee directo de la base, no de lo «visto» en el teléfono: recaudaciones (`recaudaciones` + `divisores`), anticipos registrados por socios (`solicitudes_egreso`), días Part-Time marcados (`dias_pt_solicitados`), mensajes de socios (`mensajes_admin`) y actividad (`conexiones_log`).
+  - **Detalle completo, sin cortar:**
+    - recaudación: noche, tipo, monto, si es estimada, divisor de esa noche, quién la registró y si ya está en caja;
+    - anticipo: monto, nota completa, estado, quién lo revisó y cuándo, motivo si se rechazó;
+    - día PT: día, estado y quién lo revisó;
+    - mensaje: el texto completo;
+    - actividad: app y detalle.
+  - **Rangos:** hoy, 7 días, 30 días, período actual (desde el 15) o fechas a elección. **Filtros** por tipo, con cantidades, y **buscador** por socio, monto o texto. Agrupado por día, con hora.
+  - Pide los datos por páginas de 1000. Si una fuente no responde, lo avisa y muestra las demás.
+- La actividad (`conexiones_log`) ahora se conserva **90 días** (antes 7), para que el historial alcance a mostrar el período actual y el anterior.
+- Verificado con los datos reales, sin escribir nada: 111 avisos en 7 días (9 recaudaciones, 1 anticipo, 2 días PT, 99 de actividad).
+
 #### 2026-12-20 — Meses Anteriores: «Todos retiraron su sobre» y períodos del 15 al 14 (SW v212)
 - **Sobres sin retirar:** cada período tiene un botón **«✅ Todos retiraron su sobre · cerrar el período»**.
   - Pide confirmar con la cantidad y el total, y pasa a «cobrado» todos los sobres pendientes de ese período de una vez (acción `marcarSobresRetiradosPeriodo`).

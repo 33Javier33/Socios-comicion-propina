@@ -138,6 +138,7 @@
             <button class="nav-btn" data-tab="desglose" onclick="switchTab('desglose')">💸 Desglose Anticipos</button>
             <button class="nav-btn" data-tab="donaciones" onclick="switchTab('donaciones')">💝 Donaciones</button>
             <button class="nav-btn" data-tab="mesesant" onclick="switchTab('mesesant')">🗓️ Meses Anteriores</button>
+            <button class="nav-btn" data-tab="notifhist" onclick="switchTab('notifhist')">🔔 Historial de Notificaciones</button>
             <button class="nav-btn" data-tab="recaudacion" onclick="switchTab('recaudacion')">Montos Recaudados</button>
             <button class="nav-btn" data-tab="arqueo" onclick="switchTab('arqueo')">💰 Arqueo de Caja</button>
             <button class="nav-btn" data-tab="notas" onclick="switchTab('notas')">📝 Notas Admin</button>
@@ -1317,6 +1318,30 @@
         </div>
 
         <!-- PESTAÑA: MESES ANTERIORES (foto completa del mes cerrado por socio) -->
+        <!-- HISTORIAL DE NOTIFICACIONES: lo mismo que avisa la campana, leído de la
+             base y con todo el detalle, para revisarlo después (ver js/notif-historial.js) -->
+        <div id="tab-notifhist" class="tab-content">
+            <div style="background:linear-gradient(135deg,#1e3a5f,#0284c7);border-radius:16px;padding:16px 18px;color:#fff;margin-bottom:14px;">
+                <h3 style="margin:0;font-size:1.05em;">🔔 Historial de Notificaciones</h3>
+                <p style="margin:4px 0 0;font-size:0.8em;opacity:0.85;">Todo lo que avisa la campana, con el detalle completo: recaudaciones, anticipos, días part-time, mensajes y actividad. No se pierde al cerrar la campana.</p>
+            </div>
+            <div id="nh-rangos" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;"></div>
+            <div id="nh-custom" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
+                <input type="date" id="nh-desde" style="padding:7px;border:1px solid #cbd5e1;border-radius:8px;">
+                <span style="color:#64748b;font-size:0.85em;">a</span>
+                <input type="date" id="nh-hasta" style="padding:7px;border:1px solid #cbd5e1;border-radius:8px;">
+                <button onclick="notifHist_cargar()" style="background:#1e3a5f;color:#fff;border:none;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;">Ver</button>
+            </div>
+            <div style="display:flex;gap:8px;margin-bottom:8px;">
+                <input id="nh-buscar" type="text" placeholder="🔍 Buscar socio, monto, texto…" oninput="notifHist_pintar()"
+                    style="flex:1;min-width:0;box-sizing:border-box;padding:9px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:0.9em;">
+                <button onclick="notifHist_cargar()" style="background:#fff;color:#1e3a5f;border:1px solid #cbd5e1;border-radius:8px;padding:7px 12px;font-weight:700;cursor:pointer;">↻ Actualizar</button>
+            </div>
+            <div id="nh-tipos" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;"></div>
+            <div id="nh-fallas"></div>
+            <div id="nh-lista"></div>
+        </div>
+
         <div id="tab-mesesant" class="tab-content">
             <div style="background:linear-gradient(135deg,#1e3a5f,#2563eb);border-radius:16px;padding:16px 18px;color:#fff;margin-bottom:14px;">
                 <h3 style="margin:0;font-size:1.05em;">🗓️ Meses Anteriores</h3>
@@ -2451,6 +2476,7 @@
     <script src="js/anticipos.js?v=72"></script>
     <script src="js/desglose-anticipos.js?v=39"></script>
     <script src="js/meses-anteriores.js?v=34"></script>
+    <script src="js/notif-historial.js?v=1"></script>
     <script src="js/batch-dias-pt.js?v=33"></script>
     <script src="js/recaudacion.js?v=56"></script>
     <script src="js/arqueo.js?v=43"></script>
@@ -2468,10 +2494,10 @@
     <script src="js/documentacion.js?v=35"></script>
     <script src="js/egresos.js?v=42"></script>
     <script src="js/pt-dias.js?v=37"></script>
-    <script src="js/conexiones-log.js?v=4"></script>
-<script src="js/mensajes-admin.js?v=51"></script>
+    <script src="js/conexiones-log.js?v=5"></script>
+<script src="js/mensajes-admin.js?v=52"></script>
     <script src="js/den-resalta.js?v=1"></script>
-    <script src="js/app-init.js?v=104"></script>
+    <script src="js/app-init.js?v=105"></script>
 
 <!-- ══════════════════════════════════════════
      MODAL: ACERCA DE / RESEÑA

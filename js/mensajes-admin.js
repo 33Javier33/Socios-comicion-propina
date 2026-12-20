@@ -266,7 +266,7 @@ function msgAdminBell_pintarMenu(items) {
     const menu = document.getElementById('msgAdminBellMenu');
     if (!menu) return;
     if (!items.length) {
-        menu.innerHTML = '<div style="padding:18px 12px;text-align:center;color:#94a3b8;font-size:0.85em;">Sin novedades 🎉</div>';
+        menu.innerHTML = '<div style="padding:18px 12px;text-align:center;color:#94a3b8;font-size:0.85em;">Sin novedades 🎉</div>' + _bellPieHistorial();
         return;
     }
     const _hora = ts => {
@@ -297,7 +297,12 @@ function msgAdminBell_pintarMenu(items) {
             </div>
             <span style="background:${_colorEt[it.tipo] || '#dc2626'};color:#fff;font-size:0.58em;font-weight:800;padding:2px 6px;border-radius:8px;flex-shrink:0;">${_etiqueta[it.tipo] || 'NUEVO'}</span>
         </div>`;
-        }).join('');
+        }).join('') + _bellPieHistorial();
+}
+// Pie de la campana: las notificaciones se dan por vistas al cerrarla, así que
+// siempre hay un acceso al historial para revisarlas después con calma.
+function _bellPieHistorial() {
+    return '<button onclick="notifHist_abrirDesdeCampana()" style="display:block;width:100%;margin-top:6px;padding:9px;border:1px dashed #94a3b8;border-radius:10px;background:transparent;color:#1e3a5f;font-weight:800;font-size:0.8em;cursor:pointer;">📜 Ver historial completo</button>';
 }
 
 function msgAdminBell_toggle() {

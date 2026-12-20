@@ -188,6 +188,7 @@ function switchTab(tabName) {
         if (typeof dsg_aplicarVista === 'function') dsg_aplicarVista();
     }
     else if(tabName === 'mesesant') { fabRec.style.display = 'none'; aq_detenerSync(); if(typeof mesesAnt_init === 'function') mesesAnt_init(); }
+    else if(tabName === 'notifhist') { fabRec.style.display = 'none'; aq_detenerSync(); if(typeof notifHist_init === 'function') notifHist_init(); }
 }
 
 // ── Sidebar + drag-to-reorder ────────────────────────────────

@@ -66,11 +66,13 @@ function conexionesLog_initRealtime() {
     } catch (e) { console.warn('[conexiones] realtime no disponible:', e); }
 }
 
-// Limpieza oportunista: borrar eventos de más de 7 días (mantiene la tabla liviana)
+// Limpieza oportunista: borrar eventos de más de 90 días (mantiene la tabla
+// liviana). Antes eran 7 días y el Historial de Notificaciones no alcanzaba a
+// mostrar la actividad del mes; 90 días cubren el período actual y el anterior.
 function conexionesLog_limpiarViejos() {
     try {
         if (Math.random() > 0.15) return;
-        const limite = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        const limite = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
         dbSoc.from('conexiones_log').delete().lt('created_at', limite).then(() => {}, () => {});
     } catch (e) {}
 }
