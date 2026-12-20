@@ -232,6 +232,17 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-20 — Meses Anteriores: «Todos retiraron su sobre» y períodos del 15 al 14 (SW v212)
+- **Sobres sin retirar:** cada período tiene un botón **«✅ Todos retiraron su sobre · cerrar el período»**.
+  - Pide confirmar con la cantidad y el total, y pasa a «cobrado» todos los sobres pendientes de ese período de una vez (acción `marcarSobresRetiradosPeriodo`).
+  - Solo cambia filas que estén «en sobre» de ese período: no toca otros períodos ni los ya cobrados.
+  - Queda en la auditoría («Sobres retirados (todos)») con la lista de socios y montos.
+  - Cuando ya no quedan sobres, el período sale de la lista. Mientras no se recargue la pantalla hay un **«↩ Deshacer»** que los devuelve a «en sobre».
+- **Nombre de los períodos:** el período va del **15 de un mes al 14 del siguiente** y se guarda con el nombre del mes en que se cierra. Ahora se muestra el rango real (`_maLabel`):
+  - «DICIEMBRE 2026» → **15 nov – 14 dic 2026**;
+  - un cierre de enero cruza el año: «15 dic 2026 – 14 ene 2027».
+- Los dos cierres de julio que se veían iguales («JULIO 2026» y «CIERRE_JULIO_DE 2026») ahora se distinguen: el segundo dice «· importado» (vino del sistema anterior). Los datos no se tocaron.
+
 #### 2026-12-18 — Divisor con los part-time del día (Batch PT) (SW v211)
 - **Regla:** el divisor de una noche = puntos de **planta** + puntos de los **part-time que trabajaron esa noche** (días marcados con «➕ Batch PT» o desde su calendario). Ej. real: 17/12 → 800 + Diego (4) + Camila (8) = **812**.
 - **Montos recaudados:** cada día con part-time muestra bajo el divisor quiénes trabajaron y el cálculo (`rec_htmlDivisorPT`):

@@ -41,12 +41,24 @@ function _maCanon(periodo) {
     if (y && mo >= 1 && mo <= 12) return y + '-' + String(mo).padStart(2, '0');
     return '0000-00';
 }
-// Etiqueta legible: "CIERRE_JULIO_DE 2026" → "Julio 2026", "2026-06-15" → "Junio 2026".
+// Etiqueta legible del período. El período va del 15 de un mes al 14 del
+// siguiente, y se guarda con el nombre del mes en que se CIERRA (el del 14):
+// «DICIEMBRE 2026» es del 15 de noviembre al 14 de diciembre.
+//   "DICIEMBRE 2026"        → "15 nov – 14 dic 2026"
+//   "ENERO 2027"            → "15 dic 2026 – 14 ene 2027"
+//   "CIERRE_JULIO_DE 2026"  → "15 jun – 14 jul 2026 · importado" (otro cierre del
+//                             mismo período, traído del sistema anterior)
+const _MA_MES_CORTO = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
 function _maLabel(periodo) {
     const c = _maCanon(periodo);
     const m = /^(\d{4})-(\d{2})$/.exec(c);
-    if (m && m[2] !== '00') return _MA_MESES[parseInt(m[2], 10) - 1] + ' ' + m[1];
-    return String(periodo || 'Período');
+    if (!m || m[2] === '00') return String(periodo || 'Período');
+    const y = parseInt(m[1], 10), mo = parseInt(m[2], 10);          // mes de cierre (1-12)
+    const moIni = mo === 1 ? 12 : mo - 1, yIni = mo === 1 ? y - 1 : y;
+    const txt = yIni === y
+        ? `15 ${_MA_MES_CORTO[moIni - 1]} – 14 ${_MA_MES_CORTO[mo - 1]} ${y}`
+        : `15 ${_MA_MES_CORTO[moIni - 1]} ${yIni} – 14 ${_MA_MES_CORTO[mo - 1]} ${y}`;
+    return txt + (/^\s*cierre_/i.test(String(periodo)) ? ' · importado' : '');
 }
 
 async function mesesAnt_init() {
@@ -347,8 +359,80 @@ async function sobres_cargar() {
         return `<div style="margin-bottom:10px;">
             <div style="font-size:0.76em;font-weight:800;color:#92400e;text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px;">
                 ${_maEsc(_maLabel(per))} · ${filas.length} sobre${filas.length !== 1 ? 's' : ''} · ${_maFmt(sub)}
-            </div>${items}</div>`;
+            </div>
+            <button onclick="sobres_retirarTodos('${_maEsc(per).replace(/'/g, "\\'")}')"
+                style="width:100%;margin-bottom:8px;background:linear-gradient(135deg,#15803d,#166534);color:#fff;border:none;border-radius:10px;padding:10px 12px;font-size:0.84em;font-weight:800;cursor:pointer;">
+                ✅ Todos retiraron su sobre · cerrar el período (${filas.length})
+            </button>${items}</div>`;
     }).join('');
+    _sobresPintarDeshacer();
+}
+
+// ── «Todos retiraron su sobre» ─────────────────────────────────────────
+// Marca como COBRADOS todos los sobres pendientes de un período de una vez,
+// y con eso el período queda cerrado (sale de esta lista). Queda en la
+// auditoría con la lista de socios, y mientras no se recargue la pantalla
+// hay un botón para deshacerlo por si se tocó sin querer.
+let _sobresUltimoLote = null;   // { periodo, filas:[{socio_id, socio_nombre}] }
+
+async function sobres_retirarTodos(periodo) {
+    const filas = _sobresLista.filter(r => String(r.periodo || 'Sin período') === String(periodo));
+    if (!filas.length) return;
+    const total = filas.reduce((s, r) => s + Number(r.a_pagar || 0), 0);
+    if (!confirm(`¿TODOS retiraron su sobre?\n\n${_maLabel(periodo)}\n${filas.length} sobre(s) · ${_maFmt(total)}\n\n`
+        + 'Todos pasan a «cobrado» y el período queda cerrado, sin sobres pendientes.\n'
+        + 'Si alguno NO lo retiró, cancela y márcalos uno por uno.')) return;
+    toggleLoader(true, 'Registrando…');
+    try {
+        const res = await callApiSocios('marcarSobresRetiradosPeriodo', {
+            periodo, socios: filas.map(r => ({ id: String(r.socio_id), nombre: r.socio_nombre || '', monto: Number(r.a_pagar || 0) }))
+        });
+        if (!res || res.status !== 'success') throw new Error((res && res.message) || 'error');
+        _sobresUltimoLote = { periodo, filas: filas.map(r => ({ socio_id: String(r.socio_id), socio_nombre: r.socio_nombre || '' })) };
+        showToast(`✅ ${res.cantidad ?? filas.length} sobre(s) retirados · ${_maLabel(periodo)} cerrado`, 'success');
+        await sobres_cargar();
+        _sobresPintarDeshacer();
+        if (_mesesAntPeriodoSel && typeof mesesAnt_seleccionar === 'function') mesesAnt_seleccionar(_mesesAntPeriodoSel);
+    } catch (e) {
+        showToast('No se pudo registrar: ' + (e.message || e), 'error');
+    } finally { toggleLoader(false); }
+}
+
+// Aviso con «Deshacer» del último «todos retiraron» (queda fuera del panel,
+// que se oculta cuando ya no hay sobres).
+function _sobresPintarDeshacer() {
+    let el = document.getElementById('sobres-deshacer');
+    const panel = document.getElementById('sobres-panel');
+    if (!panel) return;
+    if (!el) {
+        el = document.createElement('div'); el.id = 'sobres-deshacer';
+        panel.parentNode.insertBefore(el, panel.nextSibling);
+    }
+    if (!_sobresUltimoLote) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#f0fdf4;border:1px solid #86efac;border-radius:12px;padding:10px 14px;margin-bottom:14px;">
+        <span style="font-size:0.84em;color:#166534;font-weight:700;">✅ ${_sobresUltimoLote.filas.length} sobre(s) de ${_maEsc(_maLabel(_sobresUltimoLote.periodo))} marcados como retirados.</span>
+        <button onclick="sobres_deshacerTodos()" style="background:#fff;color:#b45309;border:1px solid #f59e0b;border-radius:8px;padding:6px 12px;font-size:0.78em;font-weight:800;cursor:pointer;">↩ Deshacer</button>
+    </div>`;
+}
+
+async function sobres_deshacerTodos() {
+    const lote = _sobresUltimoLote;
+    if (!lote) return;
+    if (!confirm(`¿Deshacer? Los ${lote.filas.length} sobre(s) de ${_maLabel(lote.periodo)} vuelven a quedar «en sobre».`)) return;
+    toggleLoader(true, 'Deshaciendo…');
+    try {
+        const res = await callApiSocios('marcarSobresRetiradosPeriodo', {
+            periodo: lote.periodo, deshacer: true, socios: lote.filas.map(r => ({ id: r.socio_id, nombre: r.socio_nombre }))
+        });
+        if (!res || res.status !== 'success') throw new Error((res && res.message) || 'error');
+        _sobresUltimoLote = null;
+        showToast('Deshecho: los sobres vuelven a estar pendientes', 'success');
+        await sobres_cargar();
+        _sobresPintarDeshacer();
+        if (_mesesAntPeriodoSel && typeof mesesAnt_seleccionar === 'function') mesesAnt_seleccionar(_mesesAntPeriodoSel);
+    } catch (e) {
+        showToast('No se pudo deshacer: ' + (e.message || e), 'error');
+    } finally { toggleLoader(false); }
 }
 
 async function sobres_retirar(socioId, periodo) {

@@ -1273,6 +1273,35 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
             } catch (e) { return _mockOk({ status: 'error', message: e.message }); }
         }
 
+        // ── marcarSobresRetiradosPeriodo → «todos retiraron su sobre» ──
+        // Cambia de una vez los sobres pendientes (los socios enviados) de un
+        // período a «cobrado». Con `deshacer`, los devuelve a «en_sobre». Solo
+        // toca filas que estén en el estado de partida, y deja en la auditoría
+        // la lista de socios y montos.
+        if (action === 'marcarSobresRetiradosPeriodo') {
+            const per = String(body.periodo || '');
+            const ids = (body.socios || []).map(s => String(s.id)).filter(Boolean);
+            if (!per || !ids.length) return _mockOk({ status: 'error', message: 'faltan datos' });
+            const desde = body.deshacer ? 'cobrado' : 'en_sobre', hacia = body.deshacer ? 'en_sobre' : 'cobrado';
+            try {
+                let cantidad = 0;
+                for (let i = 0; i < ids.length; i += 100) {
+                    const { data, error } = await dbSoc.from('cierres_mes_historial')
+                        .update({ estado_cobro: hacia })
+                        .eq('periodo', per).eq('estado_cobro', desde).in('socio_id', ids.slice(i, i + 100))
+                        .select('socio_id');
+                    if (error) throw error;
+                    cantidad += (data || []).length;
+                }
+                const total = (body.socios || []).reduce((s, x) => s + (Number(x.monto) || 0), 0);
+                _sbAudit(body.deshacer ? 'Sobres vuelven a pendiente (todos)' : 'Sobres retirados (todos)', {
+                    detalle: `${per} · ${cantidad} sobre(s)` + (total ? ` · $${total.toLocaleString('es-CL')}` : ''),
+                    datos: { periodo: per, cantidad, socios: (body.socios || []).map(s => ({ id: s.id, nombre: s.nombre, monto: s.monto })) }
+                });
+                return _mockOk({ status: 'success', cantidad });
+            } catch (e) { return _mockOk({ status: 'error', message: e.message }); }
+        }
+
         // Detalle de todos los socios de un período
         if (action === 'getMesAnteriorDetalle') {
             const periodo = String(body.periodo || '').trim();
