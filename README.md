@@ -232,6 +232,16 @@ El sistema usa una capa de caché en `localStorage` con timestamps para evitar l
 
 ## Historial de Cambios
 
+#### 2026-12-23 — Seguridad fase 1: PIN cifrados y verificados en el servidor (SW v214 · Horarios v44)
+- **Problema:** con la clave pública de las apps cualquiera podía leer los PIN en texto plano de `horarios_pins` (incluido el del supervisor), `responsable_creds`, `credenciales` y el PIN global y la clave de recuperación de `config_sistema`. Además la clave de administrador de `pin-auth` estaba escrita en `js/diario-pins.js`, y la acción `getCredenciales` del GAS entregaba el PIN de la hoja «Credenciales».
+- **Ahora:** los PIN se guardan cifrados (bcrypt) y solo los comprueban funciones del servidor (`seg_admin_*`, `seg_hor_*`, `seg_diario_*`), con un límite de 5 intentos fallidos cada 15 minutos por usuario. El navegador nunca recibe un PIN.
+- **socios-comicion:** el ingreso, el cambio del PIN global y de la clave de recuperación, el PIN personal, la recuperación, la firma de certificados y la edición o borrado de desgloses verifican en el servidor. Crear o cambiar el PIN personal pide ahora el PIN con que se entra hoy. Sin conexión solo se acepta el último PIN usado en ese equipo, comparado con una huella SHA-256 local. Se borran del equipo las copias viejas de PIN y claves, y se quitaron del código el PIN por defecto y la clave de recuperación por defecto.
+- **Horarios:** el ingreso, crear y cambiar el PIN, la recuperación del supervisor y la lista de Accesos van por el servidor. Reiniciar el PIN de un socio exige la clave del supervisor.
+- **diario.propi:** `pin-auth` ya no tiene secretos. La administración de PIN desde socios-comicion se autoriza con la clave de recuperación.
+- **Respaldos:** las tablas de PIN ya no van en el archivo descargable. Al restaurar, la auditoría y los historiales solo agregan filas que falten, porque en Supabase esas tablas solo permiten leer y agregar.
+- **Base de datos:** se activó RLS en las tablas que no lo tenían, y la auditoría y los historiales quedaron sin permiso para cambiar o borrar. Antes de tocar nada se hizo un respaldo completo en el esquema privado `respaldo_20261223`.
+- **GAS (`backend.gs`):** `getCredenciales` y `setCredencial` quedaron vacías. Hay que copiar el cambio al GAS real.
+
 #### 2026-12-20 — Nueva sección «Historial de Notificaciones» (SW v213)
 - **Problema:** la campana muestra lo nuevo y, al cerrarla, lo da por visto. Después no había dónde volver a mirar esos avisos para verificarlos.
 - **Sección nueva 🔔 Historial de Notificaciones** (menú de secciones, y botón **«📜 Ver historial completo»** al pie de la campana), en `js/notif-historial.js`.

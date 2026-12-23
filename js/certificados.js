@@ -364,7 +364,7 @@ function cert_cerrarModalFirma() {
     _certPendingPrint = null;
 }
 
-function cert_confirmarFirma() {
+async function cert_confirmarFirma() {
     const nombreEl = document.getElementById('cert-firma-nombre');
     const pinEl = document.getElementById('cert-firma-pin');
     const errEl = document.getElementById('cert-firma-error');
@@ -378,15 +378,14 @@ function cert_confirmarFirma() {
     if (!nombre) { mostrarError('Ingresa tu nombre completo.'); nombreEl?.focus(); return; }
     if (!pin) { mostrarError('Ingresa tu PIN.'); pinEl?.focus(); return; }
 
-    // Validar PIN — buscar en credencialesCache del responsable en sesión
+    // Validar PIN en el servidor: el mismo con que entra el responsable en
+    // sesión (personal si tiene, si no el del sistema).
     const sesion = typeof getSesionResponsableObj === 'function' ? getSesionResponsableObj() : {};
     const key = sesion.ini && sesion.area ? `${sesion.ini}|${sesion.area}` : '';
-    const pinSesion = key ? (credencialesCache[key] || '') : '';
-    const pinGlobal = localStorage.getItem(PIN_KEY) || PIN_DEFAULT;
-    const pinValido = (pinSesion && pin === pinSesion) || (!pinSesion && pin === pinGlobal);
+    const vr = await verificarPinResponsable(key, pin);
 
-    if (!pinValido) {
-        mostrarError('PIN incorrecto. Intenta nuevamente.');
+    if (!vr.ok) {
+        mostrarError(vr.motivo === 'pin' ? 'PIN incorrecto. Intenta nuevamente.' : _pinMotivoTexto(vr));
         if (pinEl) { pinEl.value = ''; pinEl.focus(); }
         return;
     }

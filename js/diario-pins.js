@@ -4,12 +4,14 @@
 // SEGURIDAD: los PIN ya NO se leen desde el navegador. La tabla diario_pins
 // está cerrada al rol anon; todo pasa por la Edge Function pin-auth
 // (service_role). Aquí solo se puede saber si un socio TIENE PIN o no, y
-// crear/cambiar/quitar — nunca ver el valor. Protegido por la clave de
-// recuperación en la interfaz.
+// crear/cambiar/quitar — nunca ver el valor. Cada operación la autoriza el
+// servidor con la clave de recuperación de la comisión.
 // ============================================================
 
 const _PIN_AUTH_URL = _SB_URL_SOC + '/functions/v1/pin-auth';
-const _DP_ADMIN_SECRET = 'pinadm_7b3e9c1a4f8d2056';
+// La administración la autoriza el servidor con la clave de recuperación de
+// la comisión (se pide al desbloquear y solo queda en memoria).
+let _dpClaveRecup = '';
 
 async function _dpAdmin(body) {
     try {
@@ -20,7 +22,7 @@ async function _dpAdmin(body) {
                 'Authorization': 'Bearer ' + _SB_KEY_SOC,
                 'apikey': _SB_KEY_SOC
             },
-            body: JSON.stringify(Object.assign({ adminSecret: _DP_ADMIN_SECRET }, body || {}))
+            body: JSON.stringify(Object.assign({ claveRecup: _dpClaveRecup }, body || {}))
         });
         return await res.json();
     } catch(e) { return { ok: false, reason: String(e && e.message || e) }; }
@@ -63,15 +65,29 @@ function dp_init() {
     }
 }
 
-function dp_desbloquear() {
+async function dp_desbloquear() {
     const inp = document.getElementById('dp-clave');
     const err = document.getElementById('dp-clave-error');
     const clave = (inp?.value || '').trim();
-    const claveOk = (typeof cfg_getClaveRecup === 'function') ? cfg_getClaveRecup() : CLAVE_RECUP;
-    if (clave !== claveOk) {
-        if (err) { err.textContent = '❌ Clave de recuperación incorrecta.'; err.style.display = 'block'; }
+    if (!clave) return;
+    if (err) { err.textContent = '⏳ Verificando…'; err.style.display = 'block'; }
+    let r;
+    try {
+        const { data, error } = await dbSoc.rpc('seg_admin_recup_verificar', { p_clave: clave });
+        if (error) throw error;
+        r = data || { ok: false, motivo: 'clave' };
+    } catch (e) { r = { ok: false, motivo: 'red' }; }
+    if (!r.ok) {
+        if (err) {
+            err.textContent = r.motivo === 'bloqueado' ? '❌ Demasiados intentos. Espera 15 minutos.'
+                            : r.motivo === 'red' ? '❌ Sin conexión: no se pudo comprobar la clave.'
+                            : '❌ Clave de recuperación incorrecta.';
+            err.style.display = 'block';
+        }
         return;
     }
+    if (err) err.style.display = 'none';
+    _dpClaveRecup = clave;
     _dpUnlocked = true;
     dp_init();
 }

@@ -69,7 +69,70 @@ function toggleDarkMode() {
     });
 })();
 
-function intentarLogin() {
+// ══════════════════════════════════════════════════════════════════════
+// INGRESO: el PIN se comprueba en el SERVIDOR (función seg_admin_verificar).
+// El navegador nunca recibe los PIN guardados: en Supabase están cifrados y
+// sus tablas cerradas. Con 5 errores seguidos ese responsable queda
+// bloqueado 15 minutos.
+//
+// Sin conexión: si este equipo ya entró antes con ese responsable, se
+// acepta el mismo PIN comparándolo con una huella local (SHA-256 con sal
+// propia del equipo). Nunca se guarda el PIN en sí.
+// ══════════════════════════════════════════════════════════════════════
+const PIN_VERIF_KEY = 'fs_pin_verif';
+const PIN_SAL_KEY   = 'fs_pin_sal';
+
+async function _pinHuellaLocal(respVal, pin) {
+    try {
+        let sal = localStorage.getItem(PIN_SAL_KEY);
+        if (!sal) {
+            sal = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b => b.toString(16).padStart(2, '0')).join('');
+            localStorage.setItem(PIN_SAL_KEY, sal);
+        }
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sal + '|' + respVal + '|' + pin));
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    } catch (e) { return ''; }
+}
+function _pinVerifLeer() {
+    try { return JSON.parse(localStorage.getItem(PIN_VERIF_KEY)) || {}; } catch (e) { return {}; }
+}
+async function _pinVerifGuardar(respVal, pin) {
+    const h = await _pinHuellaLocal(respVal, pin);
+    if (!h) return;
+    const t = _pinVerifLeer(); t[respVal] = h;
+    try { localStorage.setItem(PIN_VERIF_KEY, JSON.stringify(t)); } catch (e) {}
+}
+async function _pinVerifOffline(respVal, pin) {
+    const guardada = _pinVerifLeer()[respVal];
+    if (!guardada) return { ok: false, motivo: 'red' };
+    const h = await _pinHuellaLocal(respVal, pin);
+    return h && h === guardada ? { ok: true, metodo: 'sin_conexion', offline: true } : { ok: false, motivo: 'pin' };
+}
+
+// Comprueba el PIN de un responsable. Devuelve { ok, motivo, metodo }.
+async function verificarPinResponsable(respVal, pin) {
+    const [ini, area] = String(respVal || '').split('|');
+    try {
+        const { data, error } = await dbSoc.rpc('seg_admin_verificar', { p_ini: ini || '', p_area: area || '', p_pin: pin });
+        if (error) throw error;
+        return data || { ok: false, motivo: 'pin' };
+    } catch (e) {
+        return await _pinVerifOffline(respVal, pin);
+    }
+}
+
+function _pinMotivoTexto(r) {
+    const m = (r && r.motivo) || 'pin';
+    if (m === 'bloqueado') return 'Demasiados intentos fallidos. Espera 15 minutos.';
+    if (m === 'red')       return 'Sin conexión: no se puede comprobar el PIN. Revisa internet.';
+    if (m === 'formato')   return 'El PIN debe tener exactamente 4 dígitos.';
+    if (m === 'clave')     return 'Clave de recuperación incorrecta.';
+    return 'PIN incorrecto. Inténtalo de nuevo.';
+}
+
+let _loginEnCurso = false;
+async function intentarLogin() {
+    if (_loginEnCurso) return;
     const pin    = document.getElementById('pinInput').value.trim();
     const errEl  = document.getElementById('loginError');
     const respSel = document.getElementById('loginResponsable');
@@ -80,18 +143,17 @@ function intentarLogin() {
         if (respSel) { respSel.style.borderColor = 'var(--danger)'; setTimeout(()=>respSel.style.borderColor='',1500); }
         return;
     }
-    // Determinar qué PIN validar:
-    // 1° PIN personal en la nube (credencialesCache cargado al iniciar)
-    // 2° PIN personal en localStorage (fallback sin red)
-    // 3° PIN global del sistema
-    const parts     = respVal.split('|');
-    const listaResp = responsables_cargar();
-    const respObj   = listaResp.find(r => r.ini === parts[0] && r.area === parts[1]);
-    const pinNube   = credencialesCache[respVal];
-    const pinLocal  = respObj?.pin;
-    const pinEsperado = pinNube || pinLocal || (localStorage.getItem(PIN_KEY) || PIN_DEFAULT);
+    if (!pin) return;
 
-    if (pin === pinEsperado) {
+    _loginEnCurso = true;
+    errEl.style.display = 'block';
+    errEl.textContent = 'Verificando…';
+    let r;
+    try { r = await verificarPinResponsable(respVal, pin); }
+    finally { _loginEnCurso = false; }
+
+    if (r && r.ok) {
+        if (!r.offline) _pinVerifGuardar(respVal, pin);
         errEl.style.display = 'none';
         errEl.textContent = 'PIN incorrecto. Inténtalo de nuevo.';
         sessionStorage.setItem(SESSION_KEY, 'ok');
@@ -102,10 +164,10 @@ function intentarLogin() {
             if (typeof window.sbAuditLog === 'function') {
                 window.sbAuditLog('Acceso', {
                     usuario: respVal,
-                    detalle: 'Inicio de sesión exitoso',
+                    detalle: 'Inicio de sesión exitoso' + (r.offline ? ' (sin conexión)' : ''),
                     datos: {
                         responsable: respVal,
-                        metodo: pinNube ? 'pin_personal_nube' : (pinLocal ? 'pin_personal_local' : 'pin_global')
+                        metodo: r.offline ? 'sin_conexion' : (r.metodo === 'personal' ? 'pin_personal_nube' : 'pin_global')
                     }
                 });
             }
@@ -121,6 +183,7 @@ function intentarLogin() {
         overlay.style.opacity = '0';
         setTimeout(() => { overlay.style.display = 'none'; iniciarApp(); }, 400);
     } else {
+        errEl.textContent = _pinMotivoTexto(r);
         errEl.style.display = 'block';
         document.getElementById('pinInput').value = '';
         document.getElementById('pinInput').focus();
@@ -137,12 +200,8 @@ function actualizarHintPin() {
     const hint    = document.getElementById('pinHint');
     if (!hint) return;
     if (!respVal) { hint.innerHTML = ''; return; }
-    const parts     = respVal.split('|');
-    const listaResp = responsables_cargar();
-    const resp      = listaResp.find(r => r.ini === parts[0] && r.area === parts[1]);
     const tienePinNube  = !!credencialesCache[respVal];
-    const tienePinLocal = !!(resp && resp.pin);
-    hint.innerHTML = (tienePinNube || tienePinLocal)
+    hint.innerHTML = tienePinNube
         ? '<span style="color:var(--success);font-size:0.78em;font-weight:700;">🔐 Usa tu PIN personal</span>'
         : '<span style="color:var(--warning);font-size:0.78em;font-weight:700;">🔓 Usa el PIN del sistema</span>';
 }
@@ -264,26 +323,50 @@ function iniciarWatchdogInactividad() {
     resetearInactividad();
 }
 
-function recuperarPin() {
+// Recuperación desde la pantalla de ingreso: con la clave de recuperación
+// se define un PIN del sistema nuevo. Ambas cosas las comprueba y guarda el
+// servidor; el PIN nuevo vale para todos los que entran con el PIN del sistema.
+async function recuperarPin() {
     const clave = document.getElementById('claveRecuperar').value.trim();
     const msg   = document.getElementById('recoverMsg');
-    if (clave === cfg_getClaveRecup()) {
-        const nuevo = prompt('Clave correcta. Ingresa tu nuevo PIN de 4 digitos:');
-        if (nuevo && /^[0-9]{4}$/.test(nuevo)) {
-            localStorage.setItem(PIN_KEY, nuevo);
-            msg.style.color = 'var(--success)';
-            msg.textContent = 'PIN actualizado correctamente. Ya puedes ingresar.';
-            document.getElementById('claveRecuperar').value = '';
-            document.getElementById('pinInput').value = '';
-            document.getElementById('pinInput').focus();
-        } else {
-            msg.style.color = 'var(--danger)';
-            msg.textContent = 'El PIN debe ser exactamente 4 digitos numericos.';
-        }
-    } else {
+    if (!clave) return;
+    msg.style.color = 'var(--secondary)';
+    msg.textContent = 'Verificando…';
+    let r;
+    try {
+        const { data, error } = await dbSoc.rpc('seg_admin_recup_verificar', { p_clave: clave });
+        if (error) throw error;
+        r = data || { ok: false, motivo: 'clave' };
+    } catch (e) { r = { ok: false, motivo: 'red' }; }
+    if (!r.ok) {
         msg.style.color = 'var(--danger)';
-        msg.textContent = 'Clave de recuperacion incorrecta.';
+        msg.textContent = r.motivo === 'clave' ? 'Clave de recuperacion incorrecta.' : _pinMotivoTexto(r);
+        return;
     }
+    const nuevo = prompt('Clave correcta. Ingresa el nuevo PIN del sistema (4 digitos):');
+    if (!nuevo || !/^[0-9]{4}$/.test(nuevo)) {
+        msg.style.color = 'var(--danger)';
+        msg.textContent = 'El PIN debe ser exactamente 4 digitos numericos.';
+        return;
+    }
+    try {
+        const { data, error } = await dbSoc.rpc('seg_admin_recuperar_global', { p_clave_recup: clave, p_nuevo: nuevo });
+        if (error) throw error;
+        r = data || { ok: false };
+    } catch (e) { r = { ok: false, motivo: 'red' }; }
+    if (!r.ok) {
+        msg.style.color = 'var(--danger)';
+        msg.textContent = 'No se pudo guardar: ' + _pinMotivoTexto(r);
+        return;
+    }
+    if (typeof window.sbAuditLog === 'function') {
+        window.sbAuditLog('Recuperar PIN Global', { detalle: 'PIN del sistema redefinido con la clave de recuperación', datos: { clave: 'pin' } });
+    }
+    msg.style.color = 'var(--success)';
+    msg.textContent = 'PIN del sistema actualizado. Ya puedes ingresar.';
+    document.getElementById('claveRecuperar').value = '';
+    document.getElementById('pinInput').value = '';
+    document.getElementById('pinInput').focus();
 }
 
 // ── Sesión de responsable ─────────────────────────────────

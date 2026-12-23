@@ -28,8 +28,6 @@ const LAST_RESP_KEY = 'fondo_ultimo_responsable';
 // ===== CONSTANTES LOGIN =====
 const PIN_KEY      = 'fs_pin';
 const SESSION_KEY  = 'fs_sesion';
-const PIN_DEFAULT  = '1234'; // PIN inicial, se cambia tras recuperación
-const CLAVE_RECUP  = 'socios2026';
 
 // ===== INACTIVIDAD =====
 const INACTIVIDAD_MS = 15 * 60 * 1000; // 15 minutos

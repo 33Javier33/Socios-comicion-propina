@@ -542,6 +542,17 @@ function dsg_recalcularEdit() {
     return total;
 }
 
+// Comprueba en el SERVIDOR el PIN personal del responsable en sesión.
+// Devuelve '' si es correcto o el texto del error.
+async function _dsgVerificarPinPersonal(sesion, pin) {
+    try {
+        const { data, error } = await dbSoc.rpc('rpc_verificar_pin_responsable', { p_ini: sesion.ini, p_area: sesion.area, p_pin: pin });
+        if (error) throw error;
+        if (data && data.ok) return '';
+        return data && data.motivo === 'bloqueado' ? 'Demasiados intentos. Espera 15 minutos.' : 'PIN incorrecto. Debes usar tu clave personal.';
+    } catch (e) { return 'Sin conexión: no se pudo comprobar el PIN.'; }
+}
+
 async function dsg_guardarEdicion() {
     if (!_dsgEditFirma) return;
     const errEl = document.getElementById('dsg-edit-error');
@@ -560,8 +571,9 @@ async function dsg_guardarEdicion() {
         mostrarError('No tienes un PIN personal configurado. Solo quien tenga su clave personal puede editar estos registros.');
         return;
     }
-    if (pin !== pinPersonal) {
-        mostrarError('PIN incorrecto. Debes usar tu clave personal.');
+    const errPin = await _dsgVerificarPinPersonal(sesion, pin);
+    if (errPin) {
+        mostrarError(errPin);
         const pinEl = document.getElementById('dsg-edit-pin');
         if (pinEl) { pinEl.value = ''; pinEl.focus(); }
         return;
@@ -631,7 +643,8 @@ async function dsg_eliminar(firma) {
 
     const pin = (prompt('Ingresa tu PIN personal para confirmar la eliminación:') || '').trim();
     if (!pin) return;
-    if (pin !== pinPersonal) { showToast('PIN incorrecto. Debes usar tu clave personal.', 'error'); return; }
+    const errPin = await _dsgVerificarPinPersonal(sesion, pin);
+    if (errPin) { showToast(errPin, 'error'); return; }
 
     const eliminadoPor = sesion.ini ? `${sesion.ini}${sesion.area ? ' ' + sesion.area : ''}` : '';
 

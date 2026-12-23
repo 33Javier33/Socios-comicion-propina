@@ -1039,14 +1039,19 @@ function renderSocioLista(){
 
 async function socioElegido(id){
   const s=sociosMesas.find(x=>x.id===id); if(!s) return;
-  const {data}=await db.from('horarios_pins').select('pin').eq('usuario',id).maybeSingle();
+  const est=await _horRpc('seg_hor_estado', {p_usuario:id});
+  if(est.motivo==='red'){ toast(_horMotivo(est),'#dc2626'); return; }
   const nombre=`${s.nombre} ${s.apellido}`;
-  if(data && data.pin){
-    abrirPin({modo:'verify', titulo:'Ingresa tu PIN', sub:nombre, avatar:(s.nombre||'?').charAt(0), pinReal:data.pin,
-      usuarioBio:id, onOk:()=>entrarSocio(s)});
+  if(est.tiene_pin){
+    abrirPin({modo:'verify', titulo:'Ingresa tu PIN', sub:nombre, avatar:(s.nombre||'?').charAt(0),
+      verificar:(pin)=>_horVerificar(id, pin), usuarioBio:id, onOk:()=>entrarSocio(s)});
   } else {
     abrirPin({modo:'create', titulo:'Crea tu PIN', sub:'Será tu clave para entrar', avatar:(s.nombre||'?').charAt(0),
-      onOk:async(pin)=>{ await db.from('horarios_pins').upsert({usuario:id,pin,pin_inicial:pin}); entrarSocio(s); }});
+      onOk:async(pin)=>{
+        const r=await _horRpc('seg_hor_crear', {p_usuario:id, p_pin:pin});
+        if(!r.ok){ toast(_horMotivo(r),'#dc2626'); show('scrSocioPick'); return; }
+        entrarSocio(s);
+      }});
   }
 }
 // Deja constancia de QUIÉN entró y cuándo. Nunca se guarda el PIN ni nada
@@ -1062,22 +1067,24 @@ function entrarSocio(s){ sesion={rol:'socio',id:s.id,nombre:`${s.nombre} ${s.ape
 
 async function irSupervisor(){
   await cargarBase();
-  // Dos consultas a propósito: la clave de recuperación NO se trae acá. Solo
-  // se pregunta si existe, para saber si mostrar "¿Olvidaste la clave?". Su
-  // valor recién se consulta cuando la persona dice que la olvidó.
-  const [{data}, {data:rec}] = await Promise.all([
-    db.from('horarios_pins').select('pin').eq('usuario','SUPERVISOR').maybeSingle(),
-    db.from('horarios_pins').select('usuario').eq('usuario','SUPERVISOR').not('pin_inicial','is',null).maybeSingle()
-  ]);
-  if(data && data.pin){
-    abrirPin({modo:'verify', titulo:'PIN de Supervisor', sub:'Acceso de gestión', avatar:'🛡️', pinReal:data.pin,
-      recuperable: !!rec, usuarioBio:'SUPERVISOR', onOk:entrarSuper});
+  // Solo se pregunta SI existen la clave y la de recuperación; sus valores
+  // nunca salen del servidor.
+  const est=await _horRpc('seg_hor_estado', {p_usuario:'SUPERVISOR'});
+  if(est.motivo==='red'){ toast(_horMotivo(est),'#dc2626'); return; }
+  if(est.tiene_pin){
+    abrirPin({modo:'verify', titulo:'PIN de Supervisor', sub:'Acceso de gestión', avatar:'🛡️',
+      verificar:(pin)=>_horVerificar('SUPERVISOR', pin),
+      recuperable: !!est.tiene_recuperacion, usuarioBio:'SUPERVISOR', onOk:entrarSuper});
   } else {
     // La PRIMERA clave queda guardada aparte como clave de recuperación y no
     // se sobrescribe nunca: es la que permite volver a entrar si se olvidan
     // las claves posteriores.
     abrirPin({modo:'create', titulo:'Crea el PIN de Supervisor', sub:'Guárdalo bien: será también tu clave de recuperación', avatar:'🛡️',
-      onOk:async(pin)=>{ await db.from('horarios_pins').upsert({usuario:'SUPERVISOR',pin,pin_inicial:pin}); entrarSuper(); }});
+      onOk:async(pin)=>{
+        const r=await _horRpc('seg_hor_crear', {p_usuario:'SUPERVISOR', p_pin:pin});
+        if(!r.ok){ toast(_horMotivo(r),'#dc2626'); show('scrRole'); return; }
+        entrarSuper();
+      }});
   }
 }
 function entrarSuper(){ sesion={rol:'super'}; supViewDate=new Date(); registrarAcceso('super', null, 'Supervisor'); arrancarInactividad(); sesionGuardar(); renderSuper(); show('appSuper'); }
@@ -1188,12 +1195,36 @@ function pinCancelar(){
   if(pinCtx && (pinCtx.avatar==='🛡️' || pinCtx.avatar==='🔑')) show('scrRole');
   else show('scrSocioPick');
 }
-function pinValidar(){
+// El PIN se comprueba en el SERVIDOR (ctx.verificar llama a una función de
+// Supabase). El navegador nunca recibe el PIN guardado.
+async function pinValidar(){
   if(pinCtx.modo==='verify'){
-    if(pinBuffer===String(pinCtx.pinReal)){ pinCtx.onOk(pinBuffer); }
-    else { document.getElementById('pinError').textContent='PIN incorrecto'; pinBuffer=''; pinPintar(); }
+    const ctx=pinCtx, pin=pinBuffer, err=document.getElementById('pinError');
+    err.textContent='Verificando…';
+    const r = ctx.verificar ? await ctx.verificar(pin) : {ok:false, motivo:'pin'};
+    if(pinCtx!==ctx) return;                 // se canceló mientras esperaba
+    if(r && r.ok){ err.textContent=''; ctx.onOk(pin); }
+    else { err.textContent=_horMotivo(r); pinBuffer=''; pinPintar(); }
   } else { // create
     const pin=pinBuffer; pinCtx.onOk(pin); }
+}
+
+// ── Llamadas a las funciones de PIN del servidor ──
+async function _horRpc(fn, args){
+  try{
+    const {data, error} = await db.rpc(fn, args);
+    if(error) return {ok:false, motivo:'red', detalle:error.message};
+    return data || {ok:false, motivo:'red'};
+  }catch(e){ return {ok:false, motivo:'red', detalle:String((e && e.message) || e)}; }
+}
+function _horVerificar(usuario, pin){ return _horRpc('seg_hor_verificar', {p_usuario:usuario, p_pin:pin}); }
+function _horMotivo(r){
+  const m = (r && r.motivo) || 'pin';
+  return ({ pin:'PIN incorrecto', bloqueado:'Demasiados intentos. Espera 15 minutos.',
+            igual:'Ese es el PIN que ya tenías', formato:'El PIN debe tener 4 dígitos',
+            ya_tiene:'Ese usuario ya tiene PIN', sin_pin:'Todavía no hay PIN creado',
+            usuario:'Usuario no válido',
+            red:'Sin conexión con el servidor'+(r && r.detalle ? ': '+r.detalle : '') })[m] || ('No se pudo ('+m+')');
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -1345,28 +1376,28 @@ function supHuellaToggle(){
 // se sobrescribe nunca. Es la clave de recuperación: si se olvidan las
 // claves puestas después, con esa se vuelve a entrar y se define una nueva.
 //
-// Nota honesta sobre esto: las claves de esta app se guardan en texto
-// plano en `horarios_pins`, como estaban desde el principio. Sirven para
-// separar roles en un teléfono compartido, no para proteger datos
-// sensibles — las plata y los saldos viven en la app principal, no acá.
+// Las claves se guardan CIFRADAS en `horarios_pins` y esa tabla está
+// cerrada: solo las funciones seg_hor_* del servidor las comprueban, con
+// límite de 5 intentos fallidos cada 15 minutos.
 // ══════════════════════════════════════════════════════════════════════
 
-// Paso 1 de la recuperación: pedir la clave de recuperación.
+// Paso 1 de la recuperación: pedir la clave de recuperación. Se comprueba
+// en el servidor; con ella validada se define una clave nueva.
 async function pinOlvideClave(){
-  const {data}=await db.from('horarios_pins').select('pin_inicial').eq('usuario','SUPERVISOR').maybeSingle();
-  if(!data || !data.pin_inicial){
-    document.getElementById('pinError').textContent='No hay clave de recuperación guardada';
+  const est=await _horRpc('seg_hor_estado', {p_usuario:'SUPERVISOR'});
+  if(!est.tiene_recuperacion){
+    document.getElementById('pinError').textContent = est.motivo==='red' ? _horMotivo(est) : 'No hay clave de recuperación guardada';
     return;
   }
   abrirPin({ modo:'verify', titulo:'Clave de recuperación', avatar:'🔑',
-    sub:'Es la PRIMERA clave que creaste', pinReal:data.pin_inicial,
-    onOk:()=>{
-      // Con la de recuperación validada, se define una clave nueva.
+    sub:'Es la PRIMERA clave que creaste',
+    verificar:(pin)=>_horRpc('seg_hor_verificar_recup', {p_pin:pin}),
+    onOk:(recup)=>{
       abrirPin({ modo:'create', titulo:'Nueva clave de supervisor', avatar:'🛡️',
         sub:'4 dígitos — la de recuperación no cambia',
         onOk:async(pin)=>{
-          const {error}=await db.from('horarios_pins').update({pin}).eq('usuario','SUPERVISOR');
-          if(error){ toast('No se pudo guardar: '+error.message,'#dc2626'); return; }
+          const r=await _horRpc('seg_hor_recuperar', {p_recup:recup, p_nuevo:pin});
+          if(!r.ok){ toast('No se pudo guardar: '+_horMotivo(r),'#dc2626'); show('scrRole'); return; }
           toast('✅ Clave cambiada'); entrarSuper();
         }});
     }});
@@ -1381,64 +1412,48 @@ async function pinOlvideClave(){
 // abierta porque el teléfono puede quedar prestado o desbloqueado, y
 // cambiar la clave de otro con dos toques no debería ser posible.
 //
-// Solo se toca la columna `pin`. `pin_inicial` queda como está: es lo que
-// el panel de Accesos mira para saber quién ya creó su clave.
+// El servidor vuelve a comprobar el PIN actual al guardar: no alcanza con
+// haber pasado la primera pantalla.
 //
 // Si la olvida del todo, el camino es el supervisor: en Accesos puede
 // reiniciarle el PIN y el socio crea uno nuevo al entrar.
 // ══════════════════════════════════════════════════════════════════════
-async function socioCambiarPin(){
-  if(!sesion || sesion.rol!=='socio') return;
-  const id = sesion.id;
-  const {data, error} = await db.from('horarios_pins').select('pin').eq('usuario', id).maybeSingle();
-  if(error){ toast('No se pudo consultar tu PIN: '+error.message,'#dc2626'); return; }
-  if(!data || !data.pin){ toast('Todavía no tienes un PIN creado','#dc2626'); return; }
-  const inicial = (sesion.nombre||'?').charAt(0);
-  const volver = () => show('appSocio');
-
-  abrirPin({ modo:'verify', titulo:'Tu PIN actual', sub:'Confirma con el que usas hoy', avatar:inicial,
-    pinReal:data.pin,
-    onOk:()=>{
-      abrirPin({ modo:'create', titulo:'Tu nuevo PIN', sub:'4 dígitos', avatar:'🆕',
+function _horCambiarPin(usuario, textos, volver){
+  abrirPin({ modo:'verify', titulo:textos.actual, sub:'Confirma con la que usas hoy', avatar:textos.avatar,
+    verificar:(pin)=>_horVerificar(usuario, pin),
+    onOk:(actual)=>{
+      abrirPin({ modo:'create', titulo:textos.nuevo, sub:'4 dígitos', avatar:'🆕',
         onOk:(pin1)=>{
-          abrirPin({ modo:'create', titulo:'Repite el nuevo PIN', sub:'Para confirmar que no hubo un dedazo', avatar:'🔁',
+          abrirPin({ modo:'create', titulo:textos.repetir, sub:'Para confirmar que no hubo un dedazo', avatar:'🔁',
             onOk:async(pin2)=>{
-              if(pin1!==pin2){ toast('Los PIN no coinciden','#dc2626'); return volver(); }
-              if(pin1===String(data.pin)){ toast('Ese es el PIN que ya tenías','#dc2626'); return volver(); }
-              const {error}=await db.from('horarios_pins').update({pin:pin1}).eq('usuario', id);
-              if(error) toast('No se pudo guardar: '+error.message,'#dc2626');
-              else toast('✅ PIN cambiado');
+              if(pin1!==pin2){ toast(textos.noCoinciden,'#dc2626'); return volver(); }
+              if(pin1===actual){ toast(_horMotivo({motivo:'igual'}),'#dc2626'); return volver(); }
+              const r=await _horRpc('seg_hor_cambiar', {p_usuario:usuario, p_actual:actual, p_nuevo:pin1});
+              if(!r.ok) toast('No se pudo guardar: '+_horMotivo(r),'#dc2626');
+              else toast(textos.listo);
               volver();
             }});
         }});
     }});
 }
 
+async function socioCambiarPin(){
+  if(!sesion || sesion.rol!=='socio') return;
+  const id = sesion.id;
+  const est=await _horRpc('seg_hor_estado', {p_usuario:id});
+  if(est.motivo==='red'){ toast('No se pudo consultar tu PIN: '+_horMotivo(est),'#dc2626'); return; }
+  if(!est.tiene_pin){ toast('Todavía no tienes un PIN creado','#dc2626'); return; }
+  _horCambiarPin(id, { actual:'Tu PIN actual', nuevo:'Tu nuevo PIN', repetir:'Repite el nuevo PIN',
+    avatar:(sesion.nombre||'?').charAt(0), noCoinciden:'Los PIN no coinciden', listo:'✅ PIN cambiado' },
+    ()=>show('appSocio'));
+}
+
 async function supCambiarClave(){
-  const {data}=await db.from('horarios_pins').select('pin').eq('usuario','SUPERVISOR').maybeSingle();
-  if(!data || !data.pin){ toast('Todavía no hay clave creada','#dc2626'); return; }
-  abrirPin({ modo:'verify', titulo:'Clave actual', sub:'Confirma con la clave que usas hoy', avatar:'🛡️',
-    pinReal:data.pin,
-    onOk:()=>{
-      abrirPin({ modo:'create', titulo:'Nueva clave', sub:'4 dígitos', avatar:'🆕',
-        onOk:(pin1)=>{
-          abrirPin({ modo:'create', titulo:'Repite la nueva clave', sub:'Para confirmar que no hubo un dedazo', avatar:'🔁',
-            onOk:async(pin2)=>{
-              if(pin1!==pin2){
-                toast('Las claves no coinciden','#dc2626');
-                supTab('Accesos'); show('appSuper'); return;
-              }
-              if(pin1===String(data.pin)){
-                toast('Esa es la clave que ya tenías','#dc2626');
-                supTab('Accesos'); show('appSuper'); return;
-              }
-              const {error}=await db.from('horarios_pins').update({pin:pin1}).eq('usuario','SUPERVISOR');
-              if(error){ toast('No se pudo guardar: '+error.message,'#dc2626'); }
-              else toast('✅ Clave cambiada');
-              show('appSuper'); supTab('Accesos');
-            }});
-        }});
-    }});
+  const est=await _horRpc('seg_hor_estado', {p_usuario:'SUPERVISOR'});
+  if(!est.tiene_pin){ toast(est.motivo==='red' ? _horMotivo(est) : 'Todavía no hay clave creada','#dc2626'); return; }
+  _horCambiarPin('SUPERVISOR', { actual:'Clave actual', nuevo:'Nueva clave', repetir:'Repite la nueva clave',
+    avatar:'🛡️', noCoinciden:'Las claves no coinciden', listo:'✅ Clave cambiada' },
+    ()=>{ show('appSuper'); supTab('Accesos'); });
 }
 
 // ══════════ Cálculo del turno de un día ══════════
@@ -2236,18 +2251,18 @@ async function accRender(){
   up.innerHTML='<div class="text-slate-500 text-xs text-center py-4">Cargando…</div>'; pp.innerHTML='';
 
   // OJO: se pide `usuario`, no `pin`. El valor del PIN no sale de la base.
-  const [accRes, pinRes, recRes] = await Promise.all([
+  const [accRes, pinRes] = await Promise.all([
     db.from('horarios_accesos').select('socio_id,nombre,rol,created_at').order('created_at',{ascending:false}).limit(300),
     // Dos consultas que traen SOLO la columna `usuario`: una con todos los que
     // tienen clave y otra filtrada por los que además tienen recuperación. Así
     // se sabe si existe sin que el valor salga nunca de la base — pedir
     // `pin_inicial` habría traído la clave de recuperación al navegador.
-    db.from('horarios_pins').select('usuario'),
-    db.from('horarios_pins').select('usuario').not('pin_inicial','is',null)
+    _horRpc('seg_hor_lista', {})
   ]);
   const accesos=accRes.data||[];
-  const conPin=new Set((pinRes.data||[]).map(r=>String(r.usuario)));
-  const conRec=new Set((recRes.data||[]).map(r=>String(r.usuario)));
+  const pinLista=Array.isArray(pinRes) ? pinRes : [];
+  const conPin=new Set(pinLista.map(r=>String(r.usuario)));
+  const conRec=new Set(pinLista.filter(r=>r.recuperacion).map(r=>String(r.usuario)));
   const info=document.getElementById('accClaveInfo');
   if(info) info.innerHTML = !conPin.has('SUPERVISOR')
     ? '<span style="color:#fcd34d">Todavía no se ha creado</span>'
@@ -3786,10 +3801,13 @@ async function asignar(socioId, grupoId){
   renderGrupos(); supLlenarSelectSocios(); toast('Asignación guardada');
 }
 
+// Reiniciar el PIN de un socio exige la clave del supervisor: el servidor la
+// comprueba antes de borrar, así nadie puede reiniciar PIN ajenos sin ella.
 async function resetPinSocio(socioId, nombre){
   if(!confirm(`¿Reiniciar el PIN de ${nombre}?\n\nSu clave actual se borrará y el socio creará una nueva la próxima vez que entre.`)) return;
-  await db.from('horarios_pins').delete().eq('usuario',socioId);
-  toast('PIN reiniciado — el socio creará uno nuevo');
+  abrirPin({ modo:'verify', titulo:'Clave de supervisor', sub:'Para reiniciar el PIN de '+nombre, avatar:'🛡️',
+    verificar:(pin)=>_horRpc('seg_hor_reiniciar', {p_pin_supervisor:pin, p_usuario:socioId}),
+    onOk:()=>{ show('appSuper'); toast('PIN reiniciado — el socio creará uno nuevo'); }});
 }
 
 // ── Importar desde Horarios (Turnos Pro) ──
@@ -5598,6 +5616,6 @@ async function instalarApp(){
     : '💻 En Chrome/Edge:\n\nMenú ⋮ → "Instalar app" (o el ícono de instalar en la barra de direcciones).');
 }
 </script>
-<script src="js/version-horarios.js?v=25"></script>
+<script src="js/version-horarios.js?v=26"></script>
 </body>
 </html>

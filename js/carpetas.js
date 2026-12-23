@@ -361,13 +361,16 @@ const BK_TABLAS_SOC = [
     'dias_pt', 'dias_pt_solicitados', 'retiros_anticipos',
     'arqueo_estado', 'arqueo_cierres', 'arqueo_backups',
     'certificados', 'materiales', 'dineros_sobrantes', 'periodos_archivados',
-    'canjes', 'auditoria', 'config_sistema', 'responsable_creds', 'credenciales',
+    'canjes', 'auditoria', 'config_sistema',
     'mensajes_admin', 'chat_mensajes', 'notas_admin', 'documentos',
     'historial_conexiones', 'conexiones_log', 'solicitudes_egreso',
-    'push_subscriptions', 'diario_pins',
+    'push_subscriptions',
     'horarios_grupos', 'horarios_turnos', 'horarios_socio_grupo',
-    'horarios_excepciones', 'horarios_vacaciones', 'horarios_pins'
+    'horarios_excepciones', 'horarios_vacaciones'
 ];
+// Fuera del respaldo A PROPÓSITO: responsable_creds, credenciales,
+// diario_pins y horarios_pins. Guardan PIN cifrados, están cerradas al
+// navegador y no deben viajar en un archivo descargable.
 // Tablas del proyecto RECAUDACIONES (dbRec)
 const BK_TABLAS_REC = ['recaudaciones', 'divisores', 'notas_recaudacion'];
 
@@ -488,7 +491,7 @@ const BK_PK = {
     recaudaciones: 'id', divisores: 'fecha', notas_recaudacion: 'id'
 };
 // Orden de restauración: primero las tablas "padre" (socios), luego las que dependen.
-const BK_ORDEN = ['socios', 'socios_puntos', 'config_sistema', 'responsable_creds', 'credenciales'];
+const BK_ORDEN = ['socios', 'socios_puntos', 'config_sistema'];
 
 function _bkOrdenar(tablas) {
     const primero = BK_ORDEN.filter(t => tablas.indexOf(t) >= 0);
@@ -496,14 +499,32 @@ function _bkOrdenar(tablas) {
     return primero.concat(resto);
 }
 
+// Tablas de historial y auditoría: en Supabase solo se pueden LEER y AGREGAR
+// (nadie puede cambiar ni borrar sus filas). Al restaurar se agregan las que
+// falten y las que ya existen se dejan como están.
+const BK_SOLO_AGREGAR = ['auditoria', 'anticipos_historial', 'saldos_anteriores_hist',
+    'saldos_cierre_mes', 'historial_conexiones', 'horarios_accesos', 'arqueo_backups',
+    'diario_backups_rec'];
+
 // Escribe una tabla en lotes de 200 filas. Devuelve {ok, error}.
+// Tablas que un archivo viejo puede traer pero que ya no se restauran desde
+// el navegador (guardan PIN; están cerradas). Y claves de config_sistema que
+// ahora viven cifradas en config_seguridad.
+const BK_NO_RESTAURAR = ['responsable_creds', 'credenciales', 'diario_pins', 'horarios_pins'];
+const BK_CLAVES_SECRETAS = ['pin', 'clave_recup', 'pin_global', 'clave_recuperacion'];
+
 async function _bkRestaurarTabla(cliente, tabla, filas) {
+    if (BK_NO_RESTAURAR.indexOf(tabla) >= 0) return { ok: 0, error: null };
+    if (tabla === 'config_sistema' && Array.isArray(filas)) {
+        filas = filas.filter(f => BK_CLAVES_SECRETAS.indexOf(String(f && f.clave)) < 0);
+    }
     if (!Array.isArray(filas) || !filas.length) return { ok: 0, error: null };
     const pk = BK_PK[tabla];
     let ok = 0;
     for (let i = 0; i < filas.length; i += 200) {
         const lote = filas.slice(i, i + 200);
         const opciones = pk ? { onConflict: pk } : undefined;
+        if (opciones && BK_SOLO_AGREGAR.indexOf(tabla) >= 0) opciones.ignoreDuplicates = true;
         const { error } = await cliente.from(tabla).upsert(lote, opciones);
         if (error) return { ok, error: error.message };
         ok += lote.length;

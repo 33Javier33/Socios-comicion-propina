@@ -1004,31 +1004,16 @@ function getAllSaldosCierre() {
 // ==============================================================================
 // CREDENCIALES — PINs personales por responsable
 // ==============================================================================
+// RETIRADO (2026-12-23): esta acción entregaba los PIN de la hoja a
+// cualquiera que llamara a la URL pública del script. Los PIN ahora viven
+// cifrados en Supabase y solo los comprueba el servidor. Se deja la función
+// para no romper llamadas viejas, pero ya no devuelve nada ni guarda PIN.
 function getCredenciales() {
-  const s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HOJA_CREDENCIALES);
-  if (!s || s.getLastRow() <= 1) return [];
-  const d = s.getDataRange().getValues();
-  return d.slice(1).filter(r => r[0] && r[1] && r[2]).map(r => ({
-    ini:  String(r[0]),
-    area: String(r[1]),
-    pin:  String(r[2])
-  }));
+  return [];
 }
 
 function setCredencial(ini, area, pin) {
-  if (!ini || !area || !pin) return;
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const s  = ss.getSheetByName(HOJA_CREDENCIALES);
-  if (!s) return;
-  const d = s.getDataRange().getValues();
-  for (let i = 1; i < d.length; i++) {
-    if (String(d[i][0]) === String(ini) && String(d[i][1]) === String(area)) {
-      s.getRange(i + 1, 3).setValue(String(pin));
-      s.getRange(i + 1, 4).setValue(new Date());
-      return;
-    }
-  }
-  s.appendRow([ini, area, String(pin), new Date()]);
+  return;
 }
 
 function deleteCredencial(ini, area) {

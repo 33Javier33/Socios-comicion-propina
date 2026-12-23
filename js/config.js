@@ -2,24 +2,40 @@
 // CONFIGURACIÓN: PIN, CLAVE DE RECUPERACIÓN Y RESPONSABLES
 // ============================================================
 
-function cfg_getClaveRecup() {
-    return localStorage.getItem(CLAVE_RECUP_KEY) || CLAVE_RECUP;
+// Los secretos (PIN del sistema y clave de recuperación) viven CIFRADOS en
+// Supabase (config_seguridad) y solo los comprueba el servidor. Este equipo
+// ya no guarda copia: se borran las que hubieran quedado de versiones viejas.
+function _cfgBorrarSecretosLocales() {
+    try {
+        localStorage.removeItem(PIN_KEY);
+        localStorage.removeItem(CLAVE_RECUP_KEY);
+        const raw = localStorage.getItem(RESP_KEY);
+        if (raw) {
+            const lista = JSON.parse(raw);
+            if (Array.isArray(lista) && lista.some(r => r && r.pin !== undefined)) {
+                lista.forEach(r => { if (r) delete r.pin; });
+                localStorage.setItem(RESP_KEY, JSON.stringify(lista));
+            }
+        }
+    } catch (e) {}
+}
+_cfgBorrarSecretosLocales();
+
+// Llama a una función de seguridad del servidor. Devuelve { ok, motivo }.
+async function cfg_rpc(fn, args) {
+    try {
+        const { data, error } = await dbSoc.rpc(fn, args);
+        if (error) throw error;
+        return data || { ok: false, motivo: 'pin' };
+    } catch (e) { return { ok: false, motivo: 'red' }; }
 }
 
-// Carga PIN, clave recuperación y responsables desde Supabase al inicio
+// Carga responsables desde Supabase al inicio
 async function cfg_cargarDesdeSupabase() {
     try {
         const res = await callApiSocios('getConfig');
         if (res.status !== 'success') return;
         const cfg = res.data || {};
-        // PIN global
-        if (cfg.pin) {
-            localStorage.setItem(PIN_KEY, cfg.pin);
-        }
-        // Clave de recuperación
-        if (cfg.clave_recup) {
-            localStorage.setItem(CLAVE_RECUP_KEY, cfg.clave_recup);
-        }
         // Responsables (solo sobreescribe si Supabase tiene datos).
         if (cfg.responsables) {
             try {
@@ -46,72 +62,58 @@ function cfg_limpiarCampos() {
     cfg_ojosEnTodos(document.getElementById('tab-config'));
 }
 
-function cfg_cambiarPin() {
+async function cfg_cambiarPin() {
     const actual     = document.getElementById('cfg-pin-actual').value.trim();
     const nuevo      = document.getElementById('cfg-pin-nuevo').value.trim();
     const confirmar  = document.getElementById('cfg-pin-confirmar').value.trim();
     const msg        = document.getElementById('cfg-pin-msg');
-    const pinGuardado = localStorage.getItem(PIN_KEY) || PIN_DEFAULT;
+    const mal = (t) => { msg.style.color = 'var(--danger)'; msg.textContent = t; };
 
-    if (actual !== pinGuardado) {
-        msg.style.color = 'var(--danger)';
-        msg.textContent = '❌ El PIN actual no es correcto.';
-        return;
+    if (!/^[0-9]{4}$/.test(nuevo)) return mal('❌ El PIN nuevo debe ser exactamente 4 dígitos numéricos.');
+    if (nuevo !== confirmar)       return mal('❌ Los PINs nuevos no coinciden.');
+    msg.style.color = 'var(--secondary)'; msg.textContent = '⏳ Verificando…';
+    const r = await cfg_rpc('seg_admin_pin_global_cambiar', { p_actual: actual, p_nuevo: nuevo });
+    if (!r.ok) {
+        return mal(r.motivo === 'pin' ? '❌ El PIN actual no es correcto.'
+                 : r.motivo === 'bloqueado' ? '❌ Demasiados intentos. Espera 15 minutos.'
+                 : r.motivo === 'red' ? '❌ Sin conexión: no se pudo guardar.' : '❌ No se pudo guardar.');
     }
-    if (!/^[0-9]{4}$/.test(nuevo)) {
-        msg.style.color = 'var(--danger)';
-        msg.textContent = '❌ El PIN nuevo debe ser exactamente 4 dígitos numéricos.';
-        return;
-    }
-    if (nuevo !== confirmar) {
-        msg.style.color = 'var(--danger)';
-        msg.textContent = '❌ Los PINs nuevos no coinciden.';
-        return;
-    }
-    localStorage.setItem(PIN_KEY, nuevo);
     msg.style.color = 'var(--success)';
     msg.textContent = '✅ PIN actualizado correctamente.';
     document.getElementById('cfg-pin-actual').value = '';
     document.getElementById('cfg-pin-nuevo').value = '';
     document.getElementById('cfg-pin-confirmar').value = '';
     showToast('PIN cambiado exitosamente', 'success');
-    // Sincronizar con Supabase en segundo plano
-    callApiSocios('setConfig', { clave: 'pin', valor: nuevo })
-        .catch(e => console.warn('[CFG-SB] Error guardando PIN:', e));
+    if (typeof window.sbAuditLog === 'function') {
+        window.sbAuditLog('Cambiar PIN Global', { detalle: 'PIN global del sistema actualizado', datos: { clave: 'pin' } });
+    }
 }
 
-function cfg_cambiarClave() {
+async function cfg_cambiarClave() {
     const actual    = document.getElementById('cfg-clave-actual').value.trim();
     const nueva     = document.getElementById('cfg-clave-nueva').value.trim();
     const confirmar = document.getElementById('cfg-clave-confirmar').value.trim();
     const msg       = document.getElementById('cfg-clave-msg');
-    const claveActual = cfg_getClaveRecup();
+    const mal = (t) => { msg.style.color = 'var(--danger)'; msg.textContent = t; };
 
-    if (actual !== claveActual) {
-        msg.style.color = 'var(--danger)';
-        msg.textContent = '❌ La clave actual no es correcta.';
-        return;
+    if (nueva.length < 4)    return mal('❌ La nueva clave debe tener al menos 4 caracteres.');
+    if (nueva !== confirmar) return mal('❌ Las claves nuevas no coinciden.');
+    msg.style.color = 'var(--secondary)'; msg.textContent = '⏳ Verificando…';
+    const r = await cfg_rpc('seg_admin_clave_recup_cambiar', { p_actual: actual, p_nueva: nueva });
+    if (!r.ok) {
+        return mal(r.motivo === 'clave' ? '❌ La clave actual no es correcta.'
+                 : r.motivo === 'bloqueado' ? '❌ Demasiados intentos. Espera 15 minutos.'
+                 : r.motivo === 'red' ? '❌ Sin conexión: no se pudo guardar.' : '❌ No se pudo guardar.');
     }
-    if (nueva.length < 4) {
-        msg.style.color = 'var(--danger)';
-        msg.textContent = '❌ La nueva clave debe tener al menos 4 caracteres.';
-        return;
-    }
-    if (nueva !== confirmar) {
-        msg.style.color = 'var(--danger)';
-        msg.textContent = '❌ Las claves nuevas no coinciden.';
-        return;
-    }
-    localStorage.setItem(CLAVE_RECUP_KEY, nueva);
     msg.style.color = 'var(--success)';
     msg.textContent = '✅ Clave de recuperación actualizada.';
     document.getElementById('cfg-clave-actual').value = '';
     document.getElementById('cfg-clave-nueva').value = '';
     document.getElementById('cfg-clave-confirmar').value = '';
     showToast('Clave de recuperación cambiada', 'success');
-    // Sincronizar con Supabase en segundo plano
-    callApiSocios('setConfig', { clave: 'clave_recup', valor: nueva })
-        .catch(e => console.warn('[CFG-SB] Error guardando clave_recup:', e));
+    if (typeof window.sbAuditLog === 'function') {
+        window.sbAuditLog('Cambiar Clave Recuperación', { detalle: 'Clave de recuperación del sistema actualizada', datos: { clave: 'clave_recup' } });
+    }
 }
 
 // ══════════════════════════════════════════════════════════
@@ -138,20 +140,11 @@ function responsables_guardarLocal(lista) {
     try { localStorage.setItem(RESP_KEY, JSON.stringify(lista)); } catch(e) {}
 }
 
-// La lista de `config_sistema` se guarda A PROPÓSITO sin PINs (los PINs están
-// en `responsable_creds`). Volcarla tal cual sobre localStorage borraría el
-// `pin` local que cargarCredenciales() acaba de poner —las dos cargas corren
-// en paralelo al iniciar, así que gana la que responde última—, y el
-// responsable aparecería como "sin PIN propio", sin campo "PIN actual" y con
-// el cambio de PIN trabado. Así que se fusiona, conservando el PIN.
-function responsables_fusionar(listaNube, previos) {
-    const prev = Array.isArray(previos) ? previos : responsables_cargar();
-    return listaNube.map(r => {
-        const p   = prev.find(x => x.ini === r.ini && x.area === r.area);
-        const pin = (typeof credencialesCache === 'object' && credencialesCache[r.ini + '|' + r.area])
-                 || (p && p.pin) || '';
-        return pin ? { ini: r.ini, area: r.area, pin } : { ini: r.ini, area: r.area };
-    });
+// La lista de `config_sistema` y la copia de este equipo van SIN PINs: los
+// PIN viven cifrados en `responsable_creds` y solo los comprueba el servidor.
+// Saber quién tiene PIN propio sale de `credencialesCache` (sí/no).
+function responsables_fusionar(listaNube) {
+    return listaNube.map(r => ({ ini: r.ini, area: r.area }));
 }
 
 // Deja en este dispositivo la lista que viene de la nube y repinta lo que la
@@ -301,7 +294,8 @@ async function responsables_eliminar(idx) {
 }
 
 // ── Responsables en Config (inline) ───────────────────────
-// Índices en modo recuperación de PIN (clave maestra verificada)
+// Índice → clave maestra ya verificada (modo recuperación de PIN). Se guarda
+// solo en memoria, para que el servidor la vuelva a comprobar al guardar.
 const _pinRecoveryModes = {};
 
 function cfg_renderResponsables() {
@@ -321,8 +315,7 @@ function cfg_renderResponsables() {
         // guardar (cfg_guardarRespPin): nube primero, local después. Si se mira
         // solo `r.pin` puede pasar que el formulario no dibuje el campo
         // "PIN actual" y que guardar igual lo exija — dejando el cambio trabado.
-        const pinEfectivo = (typeof credencialesCache === 'object' && credencialesCache[r.ini + '|' + r.area]) || r.pin || '';
-        const tienePinPropio = !!pinEfectivo;
+        const tienePinPropio = !!(typeof credencialesCache === 'object' && credencialesCache[r.ini + '|' + r.area]);
         const esMio = (r.ini === sesion.ini && r.area === sesion.area);
 
         const pinBadge = tienePinPropio
@@ -336,18 +329,15 @@ function cfg_renderResponsables() {
                     ${tienePinPropio ? 'Cambiar mi PIN personal' : 'Crear mi PIN personal'}
                 </div>
                 <div style="font-size:0.72em;color:#7f8c8d;line-height:1.45;margin:-6px 0 10px;">
-                    ${tienePinPropio
-                        ? 'Escribe tu <b>PIN actual</b> para autorizar el cambio y, abajo, el <b>PIN nuevo</b> dos veces.'
-                        : 'Escribe el <b>PIN nuevo</b> dos veces. Son 4 dígitos.'}
+                    Escribe el <b>PIN con que entras hoy</b>${tienePinPropio ? '' : ' (el del sistema)'} para autorizar el cambio y, abajo, el <b>PIN nuevo</b> dos veces.
                 </div>
 
-                ${tienePinPropio ? `
-                <!-- Campo PIN actual (solo cuando ya tiene PIN) -->
+                <!-- PIN actual: lo comprueba el servidor antes de guardar -->
                 <div id="cfg-pin-actual-wrap-${i}">
-                    <label style="font-size:0.75em;color:#7f8c8d;display:block;margin-bottom:4px;">PIN actual — el que usas hoy para entrar</label>
+                    <label style="font-size:0.75em;color:#7f8c8d;display:block;margin-bottom:4px;">PIN actual — ${tienePinPropio ? 'tu PIN personal' : 'el PIN del sistema'}, con el que entraste</label>
                     <input type="password" id="cfg-rpin-actual-${i}" maxlength="4" inputmode="numeric" placeholder="●●●●"
                         style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:0.9em;letter-spacing:6px;text-align:center;box-sizing:border-box;margin-bottom:8px;">
-                </div>` : ''}
+                </div>
 
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
                     <div>
@@ -417,31 +407,29 @@ function cfg_toggleFormPin(idx) {
     if (form) form.style.display = (form.style.display === 'none' ? 'block' : 'none');
 }
 
+function _cfgMotivoPin(r) {
+    const m = (r && r.motivo) || 'pin';
+    if (m === 'pin')       return '❌ El PIN actual no es correcto. Si no lo recuerdas, usa "¿Olvidaste tu PIN personal?" más abajo.';
+    if (m === 'clave')     return '❌ Clave maestra incorrecta.';
+    if (m === 'bloqueado') return '❌ Demasiados intentos. Espera 15 minutos.';
+    if (m === 'formato')   return '❌ El PIN debe ser exactamente 4 dígitos numéricos.';
+    if (m === 'red')       return '❌ Sin conexión: no se pudo guardar. Intenta de nuevo.';
+    return '❌ No se pudo guardar.';
+}
+
 async function cfg_guardarRespPin(idx) {
     const lista   = responsables_cargar();
     const r       = lista[idx];
     const key     = r.ini + '|' + r.area;
     const msgEl   = document.getElementById('cfg-rpin-msg-' + idx);
     const setMsg  = (color, txt) => { if (msgEl) { msgEl.style.color = color; msgEl.textContent = txt; } };
+    const claveRecup = _pinRecoveryModes[idx] || '';
 
-    // Si ya tiene PIN (nube o local) y NO está en modo recuperación → pedir PIN actual
-    const pinExistente = credencialesCache[key] || r.pin;
-    if (pinExistente && !_pinRecoveryModes[idx]) {
+    let pinActual = '';
+    if (!claveRecup) {
         const campoActual = document.getElementById('cfg-rpin-actual-' + idx);
-        // Si se va a exigir el PIN actual, el campo TIENE que existir. Si no está,
-        // el formulario se dibujó desactualizado: se redibuja en vez de rechazar
-        // con "PIN incorrecto", que era lo que dejaba el cambio sin salida.
-        if (!campoActual) {
-            cfg_renderResponsables();
-            const form = document.getElementById('cfg-pin-form-' + idx);
-            if (form) form.style.display = 'block';
-            return setMsg('var(--danger)', '⚠️ Faltaba el campo del PIN actual. Ya está arriba: escríbelo y vuelve a intentar.');
-        }
-        const pinActual = (campoActual.value || '').trim();
+        pinActual = ((campoActual && campoActual.value) || '').trim();
         if (!pinActual) return setMsg('var(--danger)', '❌ Escribe tu PIN actual (el que usas hoy para entrar).');
-        if (pinActual !== pinExistente) {
-            return setMsg('var(--danger)', '❌ El PIN actual no es correcto. Si no lo recuerdas, usa "¿Olvidaste tu PIN personal?" más abajo.');
-        }
     }
 
     const pin1 = (document.getElementById('cfg-rpin-' + idx)?.value || '').trim();
@@ -450,21 +438,21 @@ async function cfg_guardarRespPin(idx) {
     if (pin1 !== pin2)            return setMsg('var(--danger)', '❌ Los PINs no coinciden.');
 
     setMsg('var(--secondary)', '⏳ Guardando en la nube...');
-    try {
-        await callApiSocios('setCredencial', { ini: r.ini, area: r.area, pin: pin1 });
-        // Actualizar cache local y responsables
-        credencialesCache[key] = pin1;
-        lista[idx].pin = pin1;
-        // Solo local: el PIN vive en `responsable_creds` y la lista compartida
-        // de `config_sistema` no cambia.
-        responsables_guardarLocal(lista);
-        delete _pinRecoveryModes[idx];
-        cfg_renderResponsables();
-        responsables_poblarLoginSelector();
-        showToast('✅ PIN guardado en la nube — disponible en todos los dispositivos', 'success');
-    } catch(e) {
-        setMsg('var(--danger)', '❌ Error guardando en la nube. Intenta de nuevo.');
+    const res = await cfg_rpc('seg_admin_pin_personal_guardar', {
+        p_ini: r.ini, p_area: r.area, p_actual: pinActual, p_clave_recup: claveRecup, p_nuevo: pin1
+    });
+    if (!res.ok) return setMsg('var(--danger)', _cfgMotivoPin(res));
+    credencialesCache[key] = true;
+    delete _pinRecoveryModes[idx];
+    if (typeof window.sbAuditLog === 'function') {
+        window.sbAuditLog('Cambiar PIN Personal', {
+            detalle: `PIN personal actualizado para ${r.ini} (${r.area})` + (claveRecup ? ' con clave maestra' : ''),
+            datos: { ini: r.ini, area: r.area }
+        });
     }
+    cfg_renderResponsables();
+    responsables_poblarLoginSelector();
+    showToast('✅ PIN guardado en la nube — disponible en todos los dispositivos', 'success');
 }
 
 async function cfg_quitarRespPin(idx) {
@@ -473,37 +461,44 @@ async function cfg_quitarRespPin(idx) {
     const key   = r.ini + '|' + r.area;
     const msgEl = document.getElementById('cfg-rpin-msg-' + idx);
     const setMsg = (color, txt) => { if (msgEl) { msgEl.style.color = color; msgEl.textContent = txt; } };
+    const claveRecup = _pinRecoveryModes[idx] || '';
 
     // Requiere PIN actual para quitar (a menos que esté en modo recuperación)
-    const pinExistente = credencialesCache[key] || r.pin;
     const pinActual = (document.getElementById('cfg-rpin-actual-' + idx)?.value || '').trim();
-    if (!_pinRecoveryModes[idx] && pinActual !== pinExistente) {
+    if (!claveRecup && !pinActual) {
         return setMsg('var(--danger)', '❌ Ingresa tu PIN actual para quitar el PIN personal.');
     }
     if (!confirm('¿Quitar el PIN personal de ' + r.ini + '? Volverá a usar el PIN del sistema.')) return;
 
     setMsg('var(--secondary)', '⏳ Eliminando...');
-    try {
-        await callApiSocios('deleteCredencial', { ini: r.ini, area: r.area });
-        delete credencialesCache[key];
-        delete lista[idx].pin;
-        delete _pinRecoveryModes[idx];
-        responsables_guardarLocal(lista);
-        cfg_renderResponsables();
-        responsables_poblarLoginSelector();
-        showToast('PIN personal eliminado. Se usará el PIN del sistema.', 'info');
-    } catch(e) {
-        setMsg('var(--danger)', '❌ Error eliminando. Intenta de nuevo.');
+    const res = await cfg_rpc('seg_admin_pin_personal_quitar', {
+        p_ini: r.ini, p_area: r.area, p_actual: pinActual, p_clave_recup: claveRecup
+    });
+    if (!res.ok) return setMsg('var(--danger)', _cfgMotivoPin(res));
+    delete credencialesCache[key];
+    delete _pinRecoveryModes[idx];
+    if (typeof window.sbAuditLog === 'function') {
+        window.sbAuditLog('Eliminar Credencial', {
+            detalle: `Credencial eliminada para ${r.ini} (${r.area})`,
+            datos: { ini: r.ini, area: r.area }
+        });
     }
+    cfg_renderResponsables();
+    responsables_poblarLoginSelector();
+    showToast('PIN personal eliminado. Se usará el PIN del sistema.', 'info');
 }
 
-function cfg_recuperarPinConClave(idx) {
+async function cfg_recuperarPinConClave(idx) {
     const clave   = (document.getElementById('cfg-rpin-clave-' + idx)?.value || '').trim();
     const msgEl   = document.getElementById('cfg-rpin-recup-msg-' + idx);
     const setMsg  = (color, txt) => { if (msgEl) { msgEl.style.color = color; msgEl.textContent = txt; } };
-    if (clave !== cfg_getClaveRecup()) return setMsg('var(--danger)', '❌ Clave maestra incorrecta.');
-    // Marcar modo recuperación: se saltea la validación del PIN actual
-    _pinRecoveryModes[idx] = true;
+    if (!clave) return setMsg('var(--danger)', '❌ Escribe la clave maestra.');
+    setMsg('var(--secondary)', '⏳ Verificando…');
+    const res = await cfg_rpc('seg_admin_recup_verificar', { p_clave: clave });
+    if (!res.ok) return setMsg('var(--danger)', res.motivo === 'clave' ? '❌ Clave maestra incorrecta.' : _cfgMotivoPin(res));
+    // Modo recuperación: se saltea el PIN actual; el servidor vuelve a
+    // comprobar la clave al guardar.
+    _pinRecoveryModes[idx] = clave;
     // Ocultar campo "PIN actual" para que el usuario solo llene Nuevo + Confirmar
     const wrap = document.getElementById('cfg-pin-actual-wrap-' + idx);
     if (wrap) wrap.style.display = 'none';

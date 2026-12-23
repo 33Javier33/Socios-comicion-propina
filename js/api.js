@@ -19,39 +19,22 @@ async function callApiSocios(action, payload = null) {
     return await response.json();
 }
 
-// ── Credenciales (PINs personales desde Google Sheets) ───
+// ── Credenciales: solo QUIÉN tiene PIN personal (sí/no) ───
+// Los PIN nunca llegan al navegador; la validación la hace el servidor.
 async function cargarCredenciales() {
     try {
         const res = await callApiSocios('getCredenciales');
         if (res.status === 'success') {
             credencialesCache = {};
             (res.data || []).forEach(c => {
-                if (c.ini && c.area && c.pin) {
-                    credencialesCache[c.ini + '|' + c.area] = c.pin;
-                }
+                if (c.ini && c.area) credencialesCache[c.ini + '|' + c.area] = true;
             });
-            // Sincronizar badges locales (🔐/🔓) con lo que hay en la nube
-            _sincronizarPinsLocales();
+            if (typeof cfg_renderResponsables === 'function' && document.getElementById('cfg-responsables-lista')) cfg_renderResponsables();
+            if (typeof actualizarHintPin === 'function' && document.getElementById('loginResponsable')) actualizarHintPin();
         }
     } catch(e) {
-        // Silencioso — si falla la red, se usa lo que haya en localStorage
+        // Silencioso — sin red, el aviso 🔐/🔓 queda como estaba
     }
-}
-
-function _sincronizarPinsLocales() {
-    const lista = responsables_cargar();
-    let cambios = false;
-    lista.forEach(r => {
-        const key     = r.ini + '|' + r.area;
-        const pinNube = credencialesCache[key];
-        // Solo actualiza local si la nube tiene un PIN para este usuario
-        // NUNCA borra pines locales desde aquí — eso solo lo hace cfg_quitarRespPin
-        if (pinNube && r.pin !== pinNube) { r.pin = pinNube; cambios = true; }
-    });
-    // SOLO local. Esto corre al arrancar, cuando `lista` todavía puede ser la
-    // copia vieja de este equipo; subirla a `config_sistema` borraba de la nube
-    // a los responsables agregados desde otro dispositivo.
-    if (cambios) responsables_guardarLocal(lista);
 }
 
 async function fetchSociosDeGoogle() {

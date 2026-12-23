@@ -1800,6 +1800,11 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
 
         // ── setConfig: guardar clave/valor en config_sistema ──────────
         if (action === 'setConfig') {
+            // El PIN del sistema y la clave de recuperación ya no van en
+            // config_sistema: los guarda cifrados el servidor (seg_admin_*).
+            if (['pin', 'clave_recup', 'pin_global', 'clave_recuperacion'].indexOf(String(body.clave)) >= 0) {
+                return _mockOk({ status: 'error', message: 'Los secretos se cambian desde Configuración' });
+            }
             try {
                 const { error } = await dbSoc.from('config_sistema').upsert(
                     { clave: body.clave, valor: String(body.valor || ''), updated_at: new Date().toISOString() },
@@ -1820,41 +1825,12 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
             }
         }
 
-        // ── setCredencial: guardar PIN personal de responsable en Supabase ──
-        if (action === 'setCredencial') {
-            try {
-                const { error } = await dbSoc.from('responsable_creds').upsert(
-                    { ini: body.ini, area: body.area, pin: String(body.pin || ''), updated_at: new Date().toISOString() },
-                    { onConflict: 'ini,area' }
-                );
-                if (error) throw error;
-                // Auditar — NUNCA registrar el valor del PIN
-                _sbAudit('Cambiar PIN Personal', {
-                    detalle: `PIN personal actualizado para ${body.ini} (${body.area})`,
-                    datos: { ini: body.ini, area: body.area }
-                });
-                return _mockOk({ status: 'success' });
-            } catch(e) {
-                console.warn('[SB-CREDS] setCredencial error:', e.message);
-                return _origFetch(url, options); // fallback a GAS
-            }
-        }
-
-        // ── deleteCredencial: eliminar PIN personal de responsable ────
-        if (action === 'deleteCredencial') {
-            try {
-                const { error } = await dbSoc.from('responsable_creds')
-                    .delete().eq('ini', body.ini).eq('area', body.area);
-                if (error) throw error;
-                _sbAudit('Eliminar Credencial', {
-                    detalle: `Credencial eliminada para ${body.ini} (${body.area})`,
-                    datos: { ini: body.ini, area: body.area }
-                });
-                return _mockOk({ status: 'success' });
-            } catch(e) {
-                console.warn('[SB-CREDS] deleteCredencial error:', e.message);
-                return _origFetch(url, options); // fallback a GAS
-            }
+        // ── setCredencial / deleteCredencial: ya no se usan ──
+        // Los PIN personales los guardan las funciones del servidor
+        // (seg_admin_pin_personal_*), que comprueban el PIN actual. Se
+        // rechazan acá para que nunca caigan al GAS de respaldo.
+        if (action === 'setCredencial' || action === 'deleteCredencial') {
+            return _mockOk({ status: 'error', message: 'Acción retirada: los PIN se cambian desde Configuración' });
         }
 
         // ── getHistorialAnticiposSocio → leer anticipos archivados desde Supabase ──
@@ -2203,13 +2179,14 @@ const _notificarCambio = () => _recBroadcast.send({ type: 'broadcast', event: 'c
                     return _mockOk({ status: 'success', data: r });
                 }
                 if (action === 'getCredenciales') {
+                    // Solo quién tiene PIN personal; el PIN nunca sale del servidor.
+                    // Sin respaldo al GAS: la hoja vieja de credenciales no se consulta.
                     try {
-                        const { data, error } = await dbSoc.from('responsable_creds').select('ini, area, pin');
+                        const { data, error } = await dbSoc.rpc('rpc_responsables_lista');
                         if (error) throw error;
-                        return _mockOk({ status: 'success', data: data || [] });
+                        return _mockOk({ status: 'success', data: Array.isArray(data) ? data : [] });
                     } catch(e) {
-                        console.warn('[SB-CREDS] getCredenciales error, fallback GAS:', e.message);
-                        return _origFetch(url, options);
+                        return _mockOk({ status: 'error', message: e.message });
                     }
                 }
                 if (action === 'getConfig') {
